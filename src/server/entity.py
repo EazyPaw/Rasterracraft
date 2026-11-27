@@ -10,6 +10,7 @@ from uuid import UUID
 from src.server.damange_type import (
     ARROW,
     DamageType,
+    DROWN,
     GENERIC,
     LAVA,
     MOB_ATTACK,
@@ -47,6 +48,7 @@ class Entity:
     attackable = True
     receives_damage = True
     fire_immune = False
+    MAX_AIR_SUPPLY = 300
     # Cosmetic flame overlay, independent of ignition and fire damage.
     has_visual_fire = False
     translation_key: str | None = None
@@ -96,6 +98,7 @@ class Entity:
         self.in_fluid = False
         self.in_water = False
         self.in_lava = False
+        self.air_supply = self.MAX_AIR_SUPPLY
         self.fluid_type: str | None = None
         self._active_fluid_block = None
         self.swimming_up = False
@@ -1527,8 +1530,33 @@ class Entity:
         self.update_ai()
         self._tick_ambient_sound()
         self.move_update()
+        self.tick_air_supply()
         if self.in_lava:
             self.lava_hurt()
+
+    def tick_air_supply(self) -> bool:
+        """Drain air with the eyes below the surface and return submersion."""
+        submerged = False
+        if self.in_water:
+            x = math.floor(self.x + self.width * 0.5)
+            eyes = self.y + getattr(self, "eye_height", self.height * 0.85)
+            y = math.floor(eyes)
+            block = self.world.get_block(x, y, getattr(self, "z", 0))
+            submerged = block.block_id == "water" and eyes < y + block.fluid_height_ratio()
+        if not submerged:
+            self.air_supply = self.MAX_AIR_SUPPLY
+        elif not (
+            getattr(getattr(self, "gamemode", None), "name_id", "") in {"creative", "spectator"}
+            or self.has_status_effect("water_breathing")
+        ):
+            helmet = getattr(self, "equipment", {}).get("head")
+            respiration = helmet.get_enchantment_level("respiration") if helmet else 0
+            if random.randrange(respiration + 1) == 0:
+                self.air_supply -= 1
+            if self.air_supply <= -20:
+                self.air_supply = 0
+                self.apply_damage(2, DROWN)
+        return submerged
 
     def update_ai(self) -> None:
         pass

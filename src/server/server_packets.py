@@ -658,6 +658,15 @@ def _handle_close_furnace(packet: dict, player: Player) -> None:
         furnace.close_for(player)
 
 
+@SERVER_PACKET_DISPATCHER.handler("CloseBrewingStand")
+def _handle_close_brewing_stand(packet: dict, player: Player) -> None:
+    from src.server.blocks import BrewingInventory
+
+    container = player.open_inventory_containers.get(str(packet.get("container", "")))
+    if isinstance(container, BrewingInventory):
+        container.owner_block.close_for(player)
+
+
 @SERVER_PACKET_DISPATCHER.handler("WorkstationAction")
 def _handle_workstation_action(packet: dict, player: Player) -> None:
     from src.server.workstations import WorkstationInventory
@@ -874,6 +883,7 @@ def _handle_request_respawn(packet: dict, player: Player) -> None:
         return
     player.clear_status_effects()
     player.health = player.max_health
+    player.air_supply = player.MAX_AIR_SUPPLY
     player.absorption_amount = 0.0
     player.hurt_time = 0
     player.last_hurt_damage = 0.0

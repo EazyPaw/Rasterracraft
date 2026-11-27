@@ -58,6 +58,7 @@ class EnderCrystal(Entity):
 
 @register_entity
 class EnderDragon(Entity):
+    immune_to_potions = True
     entity_id = "ender_dragon"
     translation_key = "entity.EnderDragon.name"
     fire_immune = True

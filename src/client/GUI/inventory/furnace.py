@@ -12,11 +12,13 @@ class Furnace(Backpack):
     furnace_offsets = ((56, 17), (56, 53), (116, 35))
     flame_offset = (56, 36)
     arrow_offset = (79, 34)
+    container_slots = 3
+    close_packet_class = "CloseFurnace"
 
     def __init__(self, render, packet):
         super().__init__(render)
         del self.crafting_slots
-        self.furnace_slots = [self._empty_stack() for _ in range(3)]
+        self.furnace_slots = [self._empty_stack() for _ in range(self.container_slots)]
         self.container_id = str(packet.get("container", ""))
         self.quick_move_screen = f"container:{self.container_id}"
         self.burn_time = 0
@@ -226,7 +228,7 @@ class Furnace(Backpack):
         if not self._server_closed:
             self.render.client.sent_packet(
                 {
-                    "__class__": "CloseFurnace",
+                    "__class__": self.close_packet_class,
                     "container": self.container_id,
                 }
             )

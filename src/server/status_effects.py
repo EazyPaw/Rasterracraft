@@ -84,7 +84,7 @@ class StatusEffect:
             return (
                 (
                     "attack_damage",
-                    AttributeModifier(modifier_id, 3.0 * level, add_value),
+                    AttributeModifier(modifier_id, 1.3 * level, multiplied_total),
                 ),
             )
         if self.id == "jump_boost":
@@ -106,7 +106,7 @@ class StatusEffect:
             return (
                 (
                     "attack_damage",
-                    AttributeModifier(modifier_id, -4.0 * level, add_value),
+                    AttributeModifier(modifier_id, -0.5 * level, add_value),
                 ),
             )
         if self.id == "health_boost":

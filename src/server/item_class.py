@@ -57,6 +57,15 @@ class ItemStack:
         custom = self.nbt.get("display", {}).get("Name")
         if isinstance(custom, str) and custom:
             return custom
+        if self.material.name_id in ("potion", "splash_potion"):
+            from src.server.brewing import PotionContents
+            from src.server.utils import get_client
+
+            contents = PotionContents.from_stack(self)
+            client = get_client()
+            if client is not None:
+                return contents.display_name(client.resources_manager.get_translation_key)
+            return contents.name_key
         if self.name is None:
             return self.material.get_name()
         return self.name
@@ -160,6 +169,9 @@ class ItemStack:
 
     def has_enchantment_glint(self) -> bool:
         """Return whether this stack renders the animated enchantment foil."""
+        stack_glint = getattr(self.material, "get_stack_glint", None)
+        if callable(stack_glint) and stack_glint(self):
+            return True
         return self.has_enchantments() or bool(
             getattr(self.material, "enchantment_glint", False)
         )
@@ -494,13 +506,13 @@ class ItemStack:
         variant_getter = getattr(self.material, "get_texture_variant_key", None)
         variant_key = variant_getter(self) if callable(variant_getter) else None
         enchantments = tuple(sorted(self.get_enchantments().items()))
-        built_in_glint = bool(getattr(self.material, "enchantment_glint", False))
+        has_glint = self.has_enchantment_glint()
         glint_frame = (
             self.get_enchantment_glint_frame_key(client)
-            if include_glint_frame and (enchantments or built_in_glint)
+            if include_glint_frame and has_glint
             else None
         )
-        return animation_key, variant_key, enchantments, built_in_glint, glint_frame
+        return animation_key, variant_key, enchantments, has_glint, glint_frame
 
     def get_enchantment_glint_frame_key(self, client):
         """Return only the dynamic state of this stack's enchantment foil."""

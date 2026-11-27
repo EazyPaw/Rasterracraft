@@ -17,6 +17,7 @@ from src.server.utils import client_method
 
 @register_entity
 class Zombie(Entity):
+    undead = True
     entity_id = "zombie"
     translation_key = "entity.Zombie.name"
     sounds = {

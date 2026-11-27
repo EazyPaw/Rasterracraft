@@ -20,7 +20,8 @@ from src.server.materials import (
 )
 from src.server.tags import BlockTag
 from src.server.utils import client_method
-from src.server.inventory import Inventory
+from src.server.inventory import Inventory, restore_inventory, serialize_inventory
+from src.server.brewing import BREW_TICKS, POTION_ITEMS, PotionContents, can_place_brewing_item
 from src.server.workstations import WorkstationBlockMixin
 
 
@@ -1713,8 +1714,233 @@ class FurnaceInventory(Inventory):
             self.furnace.on_output_taken(int(amount), player)
 
 
+class TickingContainerBlock(Block):
+    """Shared lifecycle for persistent, server-ticked block inventories."""
+
+    @property
+    def container_id(self) -> str:
+        if self.location is None:
+            return f"{self.block_id}:unplaced"
+        return "{}:{},{},{}".format(
+            self.block_id,
+            int(self.location.x),
+            int(self.location.y),
+            int(self.location.z),
+        )
+
+    def on_load(self) -> None:
+        if self.location is not None:
+            register = getattr(self.location.world, "register_ticking_block", None)
+            if callable(register):
+                register(self)
+
+    def on_unload(self) -> None:
+        if self.location is not None:
+            unregister = getattr(self.location.world, "unregister_ticking_block", None)
+            if callable(unregister):
+                unregister(self)
+        self.close_all_viewers()
+
+    def sync_viewers(self, packet_class=None) -> None:
+        if self.location is None:
+            return
+        server = getattr(self.location.world, "server", None)
+        if server is None:
+            return
+        packet = self._state_packet(packet_class or self.update_packet_class)
+        for player in tuple(self._viewers):
+            if player.get_inventory_container(self.container_id) is not self.inventory:
+                self._viewers.discard(player)
+                continue
+            server.send_client_socket(player, packet, "Forward")
+
+    def open_for(self, player) -> None:
+        for container in tuple(player.open_inventory_containers.values()):
+            owner = getattr(
+                container,
+                "owner_block",
+                getattr(container, "furnace", None),
+            )
+            if owner is not None and owner is not self:
+                owner.close_for(player)
+        player.register_inventory_container(self.container_id, self.inventory)
+        self._viewers.add(player)
+        server = getattr(self.location.world, "server", None)
+        if server is not None:
+            server.send_client_socket(
+                player,
+                self._state_packet(self.open_packet_class),
+                "Forward",
+            )
+
+    def close_for(self, player) -> None:
+        if player.open_inventory_containers.get(self.container_id) is self.inventory:
+            player.unregister_inventory_container(self.container_id)
+        self._viewers.discard(player)
+
+    def close_all_viewers(self) -> None:
+        for player in tuple(self._viewers):
+            self.close_for(player)
+            server = getattr(getattr(self.location, "world", None), "server", None)
+            if server is not None:
+                server.send_client_socket(
+                    player,
+                    {"__class__": self.closed_packet_class, "container": self.container_id},
+                    "Forward",
+                )
+
+    def on_right_click(self, player) -> bool:
+        self.open_for(player)
+        return True
+
+    def _mark_contents_dirty(self) -> None:
+        if self.location is None:
+            return
+        world = self.location.world
+        world.mark_chunk_dirty(int(self.location.x) // 16)
+        world.invalidate_chunk_packet(int(self.location.x) // 16)
+
+
+class BrewingInventory(Inventory):
+    def __init__(self, owner):
+        super().__init__(4)
+        self.owner_block = owner
+
+    def can_place(self, slot, stack):
+        return can_place_brewing_item(slot, stack)
+
+    def slot_limit(self, slot, stack):
+        return 1 if slot < 3 else stack.max_stack_size
+
+    def on_changed(self):
+        self.owner_block.on_inventory_changed()
+
+
 @register_block
-class FURNACE(Block):
+class BREWING_STAND(TickingContainerBlock):
+    block_id = "brewing_stand"
+    name = "item.brewingStand.name"
+    _texture_path = "blocks.brewing_stand"
+    has_transparent_pixels = True
+    hardness = 0.5
+    blast_resistance = 0.5
+    preferred_tool = "pickaxe"
+    requires_correct_tool = True
+    solid = False
+    suffocating = False
+    collision_box = ((0, 0, 1, 0.125), (0.4375, 0, 0.5625, 0.875))
+    light_source = 1
+    open_packet_class = "BrewingStandOpen"
+    update_packet_class = "BrewingStandUpdate"
+    closed_packet_class = "BrewingStandClosed"
+
+    def __init__(self, nbt=None):
+        self.inventory = BrewingInventory(self)
+        self.brew_time = 0
+        self.brewing_ingredient = None
+        self._viewers = set()
+        super().__init__(nbt)
+        self._last_bottles = self.bottles
+
+    @property
+    def bottles(self):
+        return tuple(not self.inventory[slot].is_empty() for slot in range(3))
+
+    @client_method
+    def get_texture(self, size, client):
+        properties = {f"has_bottle_{slot}": present
+                      for slot, present in enumerate(self.bottles)}
+        return client.resources_manager.get_block_model_texture(
+            self.block_id, properties, size,
+        )
+
+    def parse_nbt(self):
+        return {"items": serialize_inventory(self.inventory),
+                "brew_time": self.brew_time, "ingredient": self.brewing_ingredient}
+
+    def write_nbt(self, nbt):
+        if not isinstance(nbt, dict):
+            return
+        restore_inventory(self.inventory, nbt.get("items", []))
+        self._last_bottles = self.bottles
+        self.brewing_ingredient = nbt.get("ingredient")
+        time = nbt.get("brew_time", 0)
+        self.brew_time = max(0, min(BREW_TICKS, time)) if type(time) is int else 0
+
+    def _state_packet(self, packet_class):
+        return {"__class__": packet_class, "container": self.container_id,
+                "slots": serialize_inventory(self.inventory), "brew_time": self.brew_time}
+
+    def _mixes(self, ingredient):
+        return {
+            slot: result
+            for slot in range(3)
+            if self.inventory[slot].material.name_id in POTION_ITEMS
+            and not self.inventory[slot].is_empty()
+            and (result := PotionContents.from_stack(self.inventory[slot]).mix(ingredient)) is not None
+        }
+
+    def on_inventory_changed(self):
+        ingredient = self.inventory[3].material.name_id
+        if self.brew_time and (ingredient != self.brewing_ingredient or not self._mixes(ingredient)):
+            self.brew_time = 0
+            self.brewing_ingredient = None
+        bottles = self.bottles
+        if bottles != self._last_bottles:
+            self._last_bottles = bottles
+            self.notify_state_changed()
+        else:
+            self._mark_contents_dirty()
+        self.sync_viewers()
+
+    def tick_server(self):
+        from src.server.item_class import EmptyItemStack
+
+        ingredient_stack = self.inventory[3]
+        ingredient = ingredient_stack.material.name_id
+        if not self.brew_time and ingredient_stack.is_empty():
+            return
+        mixes = {} if ingredient_stack.is_empty() else self._mixes(ingredient)
+        if self.brew_time:
+            if not mixes or ingredient != self.brewing_ingredient:
+                self.brew_time = 0
+            else:
+                self.brew_time -= 1
+                if self.brew_time == 0:
+                    for slot, result in mixes.items():
+                        self.inventory[slot] = result.make_stack()
+                    ingredient_stack.reduce_amount(1)
+                    if ingredient_stack.is_empty():
+                        self.inventory[3] = EmptyItemStack()
+            if not self.brew_time:
+                self.brewing_ingredient = None
+        elif mixes:
+            self.brew_time = BREW_TICKS
+            self.brewing_ingredient = ingredient
+        else:
+            return
+        self._mark_contents_dirty()
+        self.sync_viewers()
+
+    def on_break(self):
+        from src.server.entities.item import Item
+        from src.server.item_class import EmptyItemStack
+
+        self.close_all_viewers()
+        if self.location is None or getattr(self.location.world, "server", None) is None:
+            return
+        loc = self.location
+        for slot, stack in enumerate(self.inventory):
+            if not stack.is_empty():
+                loc.world.spawn_entity(Item(loc.x + 0.5, loc.y + 0.25, loc.world, stack, int(loc.z)))
+                self.inventory[slot] = EmptyItemStack()
+
+
+@register_block
+class FURNACE(TickingContainerBlock):
+    open_packet_class = "FurnaceOpen"
+    update_packet_class = "FurnaceUpdate"
+    closed_packet_class = "FurnaceClosed"
     block_id = "furnace"
     name = "tile.furnace.name"
     _texture_path = "blocks.furnace_front_off"
@@ -1738,16 +1964,6 @@ class FURNACE(Block):
         super().__init__()
         if nbt:
             self.write_nbt(nbt)
-
-    @property
-    def container_id(self) -> str:
-        if self.location is None:
-            return "furnace:unplaced"
-        return "furnace:{},{},{}".format(
-            int(self.location.x),
-            int(self.location.y),
-            int(self.location.z),
-        )
 
     def parse_nbt(self) -> dict:
         from src.server.inventory import serialize_inventory
@@ -1821,19 +2037,6 @@ class FURNACE(Block):
     def get_light_state(self) -> tuple[bool, int, int]:
         return bool(self.solid), int(self.light_attenuation), 13 if self.lit else 0
 
-    def on_load(self) -> None:
-        if self.location is not None:
-            register = getattr(self.location.world, "register_ticking_block", None)
-            if callable(register):
-                register(self)
-
-    def on_unload(self) -> None:
-        if self.location is not None:
-            unregister = getattr(self.location.world, "unregister_ticking_block", None)
-            if callable(unregister):
-                unregister(self)
-        self.close_all_viewers()
-
     def _state_packet(self, packet_class="FurnaceUpdate") -> dict:
         from src.server.inventory import serialize_inventory
 
@@ -1852,65 +2055,6 @@ class FURNACE(Block):
             packet["y"] = int(self.location.y)
             packet["z"] = int(self.location.z)
         return packet
-
-    def sync_viewers(self, packet_class="FurnaceUpdate") -> None:
-        if self.location is None:
-            return
-        server = getattr(self.location.world, "server", None)
-        if server is None:
-            return
-        packet = self._state_packet(packet_class)
-        for player in tuple(self._viewers):
-            if player.get_inventory_container(self.container_id) is not self.inventory:
-                self._viewers.discard(player)
-                continue
-            server.send_client_socket(player, packet, "Forward")
-
-    def open_for(self, player) -> None:
-        for container_id, container in tuple(player.open_inventory_containers.items()):
-            owner = getattr(
-                container,
-                "owner_block",
-                getattr(container, "furnace", None),
-            )
-            if owner is not None and owner is not self:
-                owner.close_for(player)
-        player.register_inventory_container(self.container_id, self.inventory)
-        self._viewers.add(player)
-        server = getattr(self.location.world, "server", None)
-        if server is not None:
-            server.send_client_socket(
-                player,
-                self._state_packet("FurnaceOpen"),
-                "Forward",
-            )
-
-    def close_for(self, player) -> None:
-        if player.open_inventory_containers.get(self.container_id) is self.inventory:
-            player.unregister_inventory_container(self.container_id)
-        self._viewers.discard(player)
-
-    def close_all_viewers(self) -> None:
-        for player in tuple(self._viewers):
-            self.close_for(player)
-            server = getattr(getattr(self.location, "world", None), "server", None)
-            if server is not None:
-                server.send_client_socket(
-                    player,
-                    {"__class__": "FurnaceClosed", "container": self.container_id},
-                    "Forward",
-                )
-
-    def on_right_click(self, player) -> bool:
-        self.open_for(player)
-        return True
-
-    def _mark_contents_dirty(self) -> None:
-        if self.location is None:
-            return
-        world = self.location.world
-        world.mark_chunk_dirty(int(self.location.x) // 16)
-        world.invalidate_chunk_packet(int(self.location.x) // 16)
 
     def on_inventory_changed(self) -> None:
         self._mark_contents_dirty()
@@ -2614,6 +2758,27 @@ class REDSTONE_ORE(Block):
     preferred_tool = "pickaxe"
     requires_correct_tool = True
     required_tool_tier = "iron"
+
+    def get_drops(self, material):
+        if not self.can_harvest(material):
+            return []
+        from src.server.item_class import ItemStack
+        return [ItemStack(materials.REDSTONE(), random.randint(4, 5))]
+
+
+@register_block
+class MELON(Block):
+    block_id = "melon"
+    name = "tile.melon.name"
+    _texture_path = "blocks.melon_side"
+    hardness = 1.0
+    break_sound = "dig.wood"
+    preferred_tool = "axe"
+
+    def get_drops(self, material):
+        from src.server.item_class import ItemStack
+
+        return [ItemStack(materials.MELON_SLICE(), random.randint(3, 7))]
 
 
 @register_block

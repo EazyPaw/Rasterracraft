@@ -536,6 +536,28 @@ def _handle_furnace_open(packet: dict, client: "Client") -> None:
     client.render.show_gui(furnace_type(client.render, packet))
 
 
+@CLIENT_PACKET_DISPATCHER.handler("BrewingStandOpen")
+def _handle_brewing_stand_open(packet: dict, client: "Client") -> None:
+    from src.client.GUI.inventory.brewing_stand import BrewingStand
+
+    _close_block_container_guis(client)
+    client.render.show_gui(BrewingStand(client.render, packet))
+
+
+@CLIENT_PACKET_DISPATCHER.handler("BrewingStandUpdate")
+@CLIENT_PACKET_DISPATCHER.handler("BrewingStandClosed")
+def _handle_brewing_stand_state(packet: dict, client: "Client") -> None:
+    from src.client.GUI.inventory.brewing_stand import BrewingStand
+
+    for gui in list(client.render.drawing_GUIs):
+        if isinstance(gui, BrewingStand) and gui.container_id == packet["container"]:
+            if packet["__class__"] == "BrewingStandClosed":
+                gui._server_closed = True
+                client.render.close_gui(gui)
+            else:
+                gui.apply_update(packet)
+
+
 @CLIENT_PACKET_DISPATCHER.handler("FurnaceUpdate")
 def _handle_furnace_update(packet: dict, client: "Client") -> None:
     furnace_type = _furnace_type()
@@ -645,6 +667,13 @@ def _handle_attribute_update(packet: dict, client: "Client") -> None:
         if entity is not None:
             entity.attributes.apply_sync_snapshot(packet.get("attributes", []))
             entity.max_health = float(packet.get("max_health", entity.max_health))
+
+
+@CLIENT_PACKET_DISPATCHER.handler("AirSupply")
+def _handle_air_supply(packet: dict, client: "Client") -> None:
+    if client.client_player is not None:
+        bubbles = packet.get("bubbles")
+        client.client_player.air_bubbles = max(0, min(10, int(bubbles))) if bubbles is not None else None
 
 
 @CLIENT_PACKET_DISPATCHER.handler("EffectUpdate")

@@ -330,6 +330,15 @@ class Player(Entity):
         self.sync_inventory()
         return True
 
+    def use_with_remainder(self, stack, remainder):
+        stack.reduce_amount(1)
+        if stack.is_empty():
+            self.inventory[self.selected_slot] = remainder
+        else:
+            self.inventory.insert_stack(remainder)
+            if not remainder.is_empty():
+                self.drop_item_stack(remainder, pickup_delay=0)
+
     def _block_item_intersects_entity(self, block, location: Location) -> bool:
         get_shape = getattr(block, "get_collision_box", None)
         shape = get_shape() if callable(get_shape) else None
@@ -851,11 +860,13 @@ class Player(Entity):
         if (
             self._eating_slot != self.selected_slot
             or self._eating_material_id != material_id
+            or (food.drink and held is not getattr(self, "_drinking_stack", None))
         ):
             self.clear_eating()
             self.eating = True
             self._eating_slot = self.selected_slot
             self._eating_material_id = material_id
+            self._drinking_stack = held if food.drink else None
             self._eat_progress = 0
             self.replace_attribute_modifiers(
                 "state:eating", (("movement_speed", EATING_SPEED_MODIFIER),)
@@ -1055,6 +1066,7 @@ class Player(Entity):
         self.replace_attribute_modifiers("state:eating", ())
         self._eating_slot = None
         self._eating_material_id = None
+        self._drinking_stack = None
         self._eat_progress = 0
         if was_eating:
             self._broadcast_action_state()
@@ -1183,19 +1195,23 @@ class Player(Entity):
             or held.is_empty()
             or not isinstance(food, Food)
             or not food.can_consume(self)
+            or (food.drink and held is not self._drinking_stack)
         ):
             self.clear_eating(sync=True)
             return
         self._eat_progress += 1
         if self._eat_progress % 4 == 0:
-            self._spawn_eating_particles(material_id)
-            self._play_eating_sound("random.eat")
+            if food.drink:
+                self._play_eating_sound("random.drink")
+            else:
+                self._spawn_eating_particles(material_id)
+                self._play_eating_sound("random.eat")
         if self._eat_progress < food.consume_duration_ticks:
             return
         if not food.consume(held, self):
             self.clear_eating(sync=True)
             return
-        if self.food_level >= self.MAX_FOOD_LEVEL:
+        if not food.drink and self.food_level >= self.MAX_FOOD_LEVEL:
             self._play_eating_sound("random.burp")
         self.clear_eating()
         self.sync_inventory()
@@ -1315,6 +1331,13 @@ class Player(Entity):
             self.lava_hurt()
         if self.tick_status_effects():
             self.sync_effects()
+        submerged = self.tick_air_supply()
+        bubbles = (max(0, self.air_supply) + 29) // 30 if submerged else None
+        if bubbles != getattr(self, "_shown_air_bubbles", None):
+            self._shown_air_bubbles = bubbles
+            self.world.server.send_client_socket(
+                self, {"__class__": "AirSupply", "bubbles": bubbles}, "Forward"
+            )
         if self.attack_cooldown_ticks > 0:
             self.attack_cooldown_ticks -= 1
         if self.attack_animation_ticks > 0:

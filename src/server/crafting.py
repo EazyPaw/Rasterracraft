@@ -19,6 +19,42 @@ RECIPES_ROOT = Path("data/minecraft/recipes")
 MINECRAFT_1_8_RECIPES = (
     {
         "type": "minecraft:crafting_shaped",
+        "key": {"B": {"item": "blaze_rod"}, "#": {"item": "cobblestone"}},
+        "pattern": [" B ", "###"],
+        "result": {"item": "brewing_stand"},
+    },
+    {
+        "type": "minecraft:crafting_shaped",
+        "key": {"#": {"item": "glass"}},
+        "pattern": ["# #", " # "],
+        "result": {"item": "glass_bottle", "count": 3},
+    },
+    *(
+        {
+            "type": "minecraft:crafting_shaped",
+            "key": {"#": {"item": "gold_nugget"}, "X": {"item": item}},
+            "pattern": ["###", "#X#", "###"],
+            "result": {"item": result},
+        }
+        for item, result in (
+            ("melon_slice", "glistering_melon_slice"), ("carrot", "golden_carrot"),
+        )
+    ),
+    *(
+        {
+            "type": "minecraft:crafting_shapeless",
+            "ingredients": [{"item": item} for item in ingredients],
+            "result": {"item": result, "count": count},
+        }
+        for ingredients, result, count in (
+            (("sugar_cane",), "sugar", 1),
+            (("blaze_rod",), "blaze_powder", 2),
+            (("slime_ball", "blaze_powder"), "magma_cream", 1),
+            (("spider_eye", "brown_mushroom", "sugar"), "fermented_spider_eye", 1),
+        )
+    ),
+    {
+        "type": "minecraft:crafting_shaped",
         "key": {"#": {"item": "minecraft:nether_bricks"}},
         "pattern": ["###", "###"],
         "result": {"item": "minecraft:nether_brick_fence", "count": 6},
@@ -97,8 +133,8 @@ def _trim(grid: list[list[ItemStack | None]]) -> list[list[ItemStack | None]]:
 def load_recipes() -> tuple[dict, ...]:
     recipes = list(MINECRAFT_1_8_RECIPES)
     for path in RECIPES_ROOT.glob("*.json"):
-        if path.stem == "nether_brick_fence":
-            continue  # 1.8 uses six brick blocks, before the item-brick recipe.
+        if path.stem in {"nether_brick_fence", "brewing_stand"}:
+            continue  # Use 1.8's specific block ingredients.
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):

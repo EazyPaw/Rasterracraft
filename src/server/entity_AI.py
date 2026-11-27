@@ -719,6 +719,12 @@ class HostileMobAI(EntityAI):
         distance = float(getattr(self.entity, "follow_range", 35.0)) + float(
             extra_range
         )
+        if "invisibility" in getattr(player, "active_effects", {}):
+            equipment = getattr(player, "equipment", {})
+            equipped = sum(not stack.is_empty() for stack in equipment.values())
+            distance *= 0.7 * max(0.1, equipped / 4)
+            if getattr(player, "sneaking", False):
+                distance *= 0.8
         return self.distance_squared_to(player) <= distance * distance
 
     def can_look_at(self, player) -> bool:

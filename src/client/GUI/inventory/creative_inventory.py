@@ -56,9 +56,13 @@ class CreativeInventory(Backpack):
         self._rebuild_catalog()
 
     def _rebuild_catalog(self):
+        from src.server.brewing import POTION_ITEMS, creative_potions
+
         self.catalog = [
             ItemStack(material, 1) for material in get_creative_inventory_materials()
+            if material.name_id not in POTION_ITEMS
         ]
+        self.catalog.extend(creative_potions())
         self.scroll_row = min(self.scroll_row, self._max_scroll_row())
 
     def _max_scroll_row(self):

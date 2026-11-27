@@ -52,6 +52,7 @@ class ResourcesManager:
         self.client = client
         self.textures = {}
         self.mod_roots = {}
+        self._block_model_projector = None
         self.sounds = {}  # 存储解析后的音效信息
         self.sound_objects = {}  # 缓存已加载的 pygame.mixer.Sound 对象
         self._audio_lock = threading.RLock()
@@ -111,6 +112,15 @@ class ResourcesManager:
         for key in tuple(self.textures):
             if key[0].startswith(namespace + ":"):
                 self.textures.pop(key, None)
+        if self._block_model_projector is not None:
+            self._block_model_projector.clear()
+
+    def get_block_model_texture(self, block_id, properties, size):
+        if self._block_model_projector is None:
+            from src.client.block_model_projection import BlockModelProjector
+
+            self._block_model_projector = BlockModelProjector(self)
+        return self._block_model_projector.render(block_id, properties, size)
 
     def get_translation_key(self, key: str, *args: object) -> str:
         if key in self._lang_map:

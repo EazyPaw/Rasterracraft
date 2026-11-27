@@ -195,6 +195,13 @@ class SurvivalHUD(HotBar):
 
         health_top_y = self._draw_health(player, health_x, meter_y)
         self._draw_food(player, bar_x + hotbar.get_width(), meter_y)
+        bubbles = getattr(player, "air_bubbles", None)
+        if bubbles is not None:
+            air_y = meter_y - icon_w - round(self.render.gui_scale)
+            right_x = bar_x + hotbar.get_width() - icon_w
+            for index in range(10):
+                icon = self._icon("air" if index < bubbles else "air_empty")
+                self.render.blit(icon, (right_x - index * 8 * self.render.gui_scale, air_y))
 
         try:
             armor_value = player.get_attribute_value("armor")
@@ -206,6 +213,8 @@ class SurvivalHUD(HotBar):
         # ---- 经验条（填充条 + 等级数字） ----
         self._draw_experience(player, bar_x, bar_y)
         top_meter_y = armor_y if armor_visible else health_top_y
+        if bubbles is not None:
+            top_meter_y = min(top_meter_y, air_y)
         self.draw_item_name(top_meter_y - round(self.render.gui_scale * 3))
         self._draw_status_effect_tooltip()
 

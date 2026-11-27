@@ -37,6 +37,7 @@ class PigZombieAI(HostileMobAI):
 
 @register_entity(aliases=("pig_zombie", "zombie_pigman"))
 class ZombiePigman(Entity):
+    undead = True
     entity_id = "zombie_pigman"
     translation_key = "entity.PigZombie.name"
     fire_immune = True
@@ -326,6 +327,7 @@ class MagmaCube(Entity):
 
 @register_entity
 class WitherSkeleton(Entity):
+    undead = True
     entity_id = "wither_skeleton"
     translation_key = "entity.Skeleton.name"
     fire_immune = True
@@ -357,6 +359,7 @@ class WitherSkeleton(Entity):
 
 @register_entity
 class Skeleton(RangedMob):
+    undead = True
     entity_id = "skeleton"
     translation_key = "entity.Skeleton.name"
     experience_reward = 5

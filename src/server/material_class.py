@@ -167,6 +167,7 @@ class DamageableItem(Material):
 
 
 class Food(Material):
+    drink = False
     food_value = 0
     saturation_modifier = 0.0
     consume_duration_ticks = 32

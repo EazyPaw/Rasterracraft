@@ -19,6 +19,8 @@ STRONGHOLD_LOOT = (
     ("iron_ingot", 1, 5, 10), ("gold_ingot", 1, 3, 5),
     ("bread", 1, 3, 15), ("apple", 1, 3, 15), ("book", 1, 3, 20),
     ("redstone", 4, 9, 5),
+    # Brewing ingredients whose mobs and fishing are unavailable in 2.5D.
+    ("pufferfish", 1, 3, 5), ("rabbit_foot", 1, 2, 5),
 )
 
 

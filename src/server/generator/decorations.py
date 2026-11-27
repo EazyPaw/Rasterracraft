@@ -202,6 +202,10 @@ class DecorationMixin(NoiseMixin):
         if y != surface_y + 1 or surface_y < self.sea_level:
             return None
 
+        if z == 1 and profile.biome_id in self.jungle_biomes:
+            if self._rand01(x, surface_y, 725) < 0.025:
+                return MELON()
+
         local = self._noise1(x, 0.18, 1, 710)
 
         if profile.is_arid and self._rand01(x, surface_y, 701) < 0.07 and local > -0.25:

@@ -149,6 +149,166 @@ class BLAZE_POWDER(Material):
 
 
 @register_material
+class REDSTONE(Material):
+    name_id = "redstone"
+    name = "item.redstone.name"
+    _texture_path = "items.redstone_dust"
+
+
+@register_material
+class SUGAR(Material):
+    name_id = "sugar"
+    name = "item.sugar.name"
+    _texture_path = "items.sugar"
+
+
+@register_material
+class FERMENTED_SPIDER_EYE(Material):
+    name_id = "fermented_spider_eye"
+    name = "item.fermentedSpiderEye.name"
+    _texture_path = "items.spider_eye_fermented"
+
+
+@register_material
+class GOLDEN_CARROT(Food):
+    name_id = "golden_carrot"
+    name = "item.carrotGolden.name"
+    _texture_path = "items.carrot_golden"
+    food_value = 6
+    saturation_modifier = 1.2
+
+
+@register_material(aliases=("speckled_melon",))
+class GLISTERING_MELON_SLICE(Material):
+    name_id = "glistering_melon_slice"
+    name = "item.speckledMelon.name"
+    _texture_path = "items.melon_speckled"
+
+
+@register_material
+class MELON_SLICE(Food):
+    name_id = "melon_slice"
+    name = "item.melon.name"
+    _texture_path = "items.melon"
+    food_value = 2
+    saturation_modifier = 0.3
+
+
+@register_material
+class MELON(BlockItem):
+    name_id = target_block_id = "melon"
+    name = "tile.melon.name"
+
+
+@register_material
+class RABBIT_FOOT(Material):
+    name_id = "rabbit_foot"
+    name = "item.rabbitFoot.name"
+    _texture_path = "items.rabbit_foot"
+
+
+@register_material
+class BREWING_STAND(BlockItem):
+    name_id = target_block_id = "brewing_stand"
+    name = "item.brewingStand.name"
+    _texture_path = "items.brewing_stand"
+
+    get_texture = classmethod(Material.get_texture.__func__)
+
+
+@register_material
+class GLASS_BOTTLE(Material):
+    name_id = "glass_bottle"
+    name = "item.glassBottle.name"
+    _texture_path = "items.potion_bottle_empty"
+
+    def right_click(self, stack, holder, *, target=None, context=None):
+        from src.server.brewing import PotionContents
+        from src.server.targeting import pick_source_water
+
+        if pick_source_water(holder, context) is None:
+            return False
+        holder.use_with_remainder(stack, PotionContents().make_stack())
+        return True
+
+
+@register_material
+class POTION(Food):
+    name_id = "potion"
+    name = "item.potion.name"
+    _texture_path = "items.potion_bottle_drinkable"
+    max_stack_size = 1
+    always_edible = True
+    drink = True
+
+    def consume(self, stack, consumer):
+        from src.server.brewing import PotionContents
+        from src.server.item_class import ItemStack
+
+        if stack.is_empty() or not self.can_consume(consumer):
+            return False
+        PotionContents.from_stack(stack).apply(consumer)
+        consumer.use_with_remainder(stack, ItemStack(GLASS_BOTTLE(), 1))
+        return True
+
+    @staticmethod
+    def get_texture_variant_key(stack):
+        from src.server.brewing import PotionContents
+
+        return PotionContents.from_stack(stack).color
+
+    @staticmethod
+    def get_stack_glint(stack):
+        from src.server.brewing import PotionContents
+
+        return PotionContents.from_stack(stack).definition is not None
+
+    @client_method
+    def get_stack_texture(self, stack, size, client):
+        original = self.get_texture(size, client=client)
+        overlay = client.resources_manager.get_texture_img("items.potion_overlay")
+        if original is None or overlay is None:
+            return original
+        color = self.get_texture_variant_key(stack)
+        tint_key = ("potion_overlay", original, overlay, color)
+        tinted = self.texture_cache.get(tint_key)
+        if tinted is None:
+            liquid = pygame.transform.scale(overlay, original.get_size())
+            liquid.fill((color >> 16, (color >> 8) & 255, color & 255), special_flags=pygame.BLEND_RGB_MULT)
+            tinted = liquid.copy()
+            tinted.blit(original, (0, 0))
+            self.texture_cache[tint_key] = tinted
+            if len(self.texture_cache) > 128:
+                self.texture_cache.pop(next(iter(self.texture_cache)))
+        return tinted
+
+
+@register_material
+class SPLASH_POTION(POTION):
+    name_id = "splash_potion"
+    _texture_path = "items.potion_bottle_splash"
+
+    def can_consume(self, consumer):
+        return False
+
+    def right_click(self, stack, holder, *, target=None, context=None):
+        from src.server.brewing import PotionContents
+        from src.server.entities.splash_potion import SplashPotion
+
+        contents = PotionContents.from_stack(stack)
+        projectile = SplashPotion.from_shooter(
+            holder, angle_degrees=holder.look_angle + 20, contents=contents,
+        )
+        holder.world.spawn_entity(projectile)
+        if holder.gamemode.name_id != "creative":
+            stack.reduce_amount(1)
+        holder.world.server.broadcast_sound(
+            "random.bow", holder.x, holder.y, projectile.z, world=holder.world,
+        )
+        return True
+
+
+@register_material
 class GHAST_TEAR(Material):
     name_id = "ghast_tear"
     name = "item.ghastTear.name"

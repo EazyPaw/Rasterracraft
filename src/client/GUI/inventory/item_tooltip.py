@@ -158,6 +158,8 @@ class ItemTooltip:
             Text(translated_name, color) if color is not None else translated_name
         ]
         lines.extend(self._enchantment_lines(stack))
+        if stack.material.name_id in ("potion", "splash_potion"):
+            lines.append(self._potion_line(stack))
         lore = stack.get_lore()
         if lore is not None:
             for entry in lore:
@@ -171,6 +173,23 @@ class ItemTooltip:
             lines.extend(attribute_lines)
         lines.append(Text(self._namespaced_id(stack), TextColor.DARK_GRAY))
         return lines
+
+    def _potion_line(self, stack):
+        from src.server.brewing import PotionContents
+
+        contents = PotionContents.from_stack(stack)
+        effect = contents.effect()
+        translate = self.render.client.resources_manager.get_translation_key
+        if effect is None:
+            return Text(translate("potion.empty"), TextColor.GRAY)
+        name = translate(f"potion.{contents.definition.translation_key}")
+        if effect.amplifier:
+            name += " " + translate(f"potion.potency.{effect.amplifier}")
+        if effect.duration > 1:
+            minutes, seconds = divmod(effect.duration // 20, 60)
+            name += f" ({minutes}:{seconds:02d})"
+        harmful = effect.effect_id in {"instant_damage", "poison", "slowness", "weakness"}
+        return Text(name, TextColor.RED if harmful else TextColor.BLUE)
 
     def _font_size(self) -> int:
         return max(14, round(8 * self.render.gui_scale))
