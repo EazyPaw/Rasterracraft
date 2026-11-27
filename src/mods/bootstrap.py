@@ -1,7 +1,7 @@
 """Read graphics backend requests before SDL creates its first window.
 
-No mod code is imported here. The environment always takes precedence. A mod
-enabled after window creation can use its software fallback until next launch.
+No mod code is imported here. The environment always takes precedence. Mods
+enabled after window creation can initialize their backend on the render thread.
 """
 
 import json

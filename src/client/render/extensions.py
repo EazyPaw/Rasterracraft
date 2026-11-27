@@ -10,6 +10,10 @@ from queue import SimpleQueue
 from src.mods.effects import barrier
 
 
+class RenderBackendError(RuntimeError):
+    """A required render backend failed and the current frame cannot continue."""
+
+
 class RenderExtensions:
     STAGES = frozenset({"events", "sky", "requirements", "background", "terrain", "world",
                         "overlay", "composite", "capture", "display_reset", "world_transform", "block_section", "pre_terrain", "block_texture", "precipitation", "block_precompose", "block_animation", "occluders", "player_occluder"})
@@ -67,6 +71,8 @@ class RenderExtensions:
                     result = callback(render, *args)
                     if stage in {"sky", "requirements", "composite", "capture", "world_transform", "block_section", "block_texture", "precipitation", "block_precompose", "block_animation"} and result is not None and result is not False:
                         return result
+                except RenderBackendError:
+                    raise
                 except Exception:
                     # A broken visual mod must not terminate the game or flood
                     # the log every frame. Re-enabling it resets this breaker.

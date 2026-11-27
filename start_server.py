@@ -3,6 +3,8 @@ import logging
 import os
 import sys
 import sysconfig
+import threading
+import traceback
 
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 
@@ -14,6 +16,18 @@ except ImportError:
     HAS_COLORLOG = False
 
 from src.server.server_main import Server
+
+def thread_excepthook(args):
+    print(f"An runtime error occurred in {args.thread.name}.", file=sys.stderr)
+    traceback.print_exception(
+        args.exc_type,
+        args.exc_value,
+        args.exc_traceback
+    )
+    if server is not None:
+        logging.info("Force shutdown server")
+        server.close_server()
+    os._exit(1)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="PyCraft2D Server")
@@ -89,5 +103,8 @@ if __name__ == "__main__":
 
         manager = ModManager(Path.cwd(), "server")
         manager.startup()
+
+        threading.excepthook = thread_excepthook
+
         server = Server(integrated=args.integrated, save_id=args.save_id, mod_manager=manager)
         server.init()

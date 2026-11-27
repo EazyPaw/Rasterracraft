@@ -964,6 +964,7 @@ class BlockRenderMixin:
                 if self._block_section_requires_direct_draw(
                     section_x, section_y, version_key
                 ):
+                    self._block_render_wrote_to_surface = True
                     self._render_block_range(
                         screen,
                         block_size,
@@ -1003,6 +1004,8 @@ class BlockRenderMixin:
                 section_key = (id(self.client_world), section_x, section_y, block_size, lighting_key, tick_key, version_key)
                 if extensions is not None and extensions.run("block_section", self, section, (dest_x - padding, dest_y - padding), bounds, section_key):
                     continue
+                if bounds is None or bounds:
+                    self._block_render_wrote_to_surface = True
                 if bounds is None:
                     screen.blit(section, (dest_x - padding, dest_y - padding))
                 elif bounds:
@@ -1036,8 +1039,10 @@ class BlockRenderMixin:
 
         绘制顺序：先 z=1（背景），后 z=0（前景）。
         """
+        self._block_render_wrote_to_surface = False
         if self._draw_block_section_cached():
             return
+        self._block_render_wrote_to_surface = True
 
         # ---- 局部变量绑定，消除属性查找开销 ----
         screen = self.screen

@@ -4,7 +4,9 @@ import math
 import threading
 import time
 import zlib
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, cast
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from src.client.client_main import Client
@@ -15,15 +17,22 @@ import numpy as np
 from src.client.client_entity import ClientEntity
 from src.client.bossbar import BossBarOverlay
 from src.server.block_class import Block
-from src.server.blocks import get_block_by_id, AIR
+from src.server.blocks import AIR, PairedBlock, get_block_by_id
 from src.server.location import Location, decide_x_or_loc
 from src.server.biome import get_precipitation_type
+
+
+@dataclass
+class _PendingBlock:
+    server_block: Block
+    predictions: dict[str, Block] = field(default_factory=dict)
 
 
 class ClientWorld:
     SOUND_MAX_DISTANCE = 16.0
     SOUND_FULL_VOLUME_DISTANCE = 1.5
     SOUND_PAN_STRENGTH = 0.85
+    BLOCK_PREDICTION_TIMEOUT = 10.0
 
     def __init__(self, client: "Client") -> None:
         self.id_name = "null"
@@ -51,6 +60,10 @@ class ClientWorld:
         self._pending_chunk_block_updates: dict[
             int, dict[tuple[int, int, int], Block]
         ] = {}
+        self._pending_blocks: dict[tuple[int, int, int], _PendingBlock] = {}
+        self._block_predictions: dict[
+            str, tuple[float, tuple[tuple[int, int, int], ...]]
+        ] = {}
         self.entities: dict[str, ClientEntity] = {}
         self._entities_lock = threading.RLock()
         self._break_progress: dict[str, dict[str, Any]] = {}
@@ -65,6 +78,7 @@ class ClientWorld:
 
     def begin_chunk_load(self, rx: int) -> int:
         with self._chunk_state_lock:
+            self._discard_chunk_predictions(rx)
             self._chunk_load_counter += 1
             load_version = self._chunk_load_counter
             self._chunk_load_versions[rx] = load_version
@@ -75,6 +89,10 @@ class ClientWorld:
     def is_chunk_loaded(self, rx: int) -> bool:
         with self._chunk_state_lock:
             return rx in self._regions and rx not in self._loading_chunks
+
+    @property
+    def structure_build_mode(self) -> bool:
+        return bool(getattr(self.client, "structure_build_mode", False))
 
     def load_chunk_packet(self, packet: dict, load_version: int) -> None:
         rx = int(packet["x"])
@@ -440,6 +458,7 @@ class ClientWorld:
         if loaded_regions is not None:
             loaded_regions.discard(int(x))
         with self._chunk_state_lock:
+            self._discard_chunk_predictions(x)
             self._regions.pop(x, None)
             self.light_map.pop(x, None)
             self.sky_light_map.pop(x, None)
@@ -582,40 +601,111 @@ class ClientWorld:
         y: int | None = None,
         z: int | None = None,
     ):
-        x, y, z = decide_x_or_loc(x_loc, y, z)
-        block.location = Location(self, x, y, z)
-        rx = x // 16
-        with self._chunk_state_lock:
-            if rx in self._loading_chunks:
-                self._pending_chunk_block_updates.setdefault(rx, {})[(x, y, z)] = block
-        chunk = self._regions.get(rx)
-        rela_x = x % 16
-        if chunk is None:
-            return
-        chunk[rela_x, y, z] = block
-        self._mark_render_chunk_dirty(rx)
+        self.set_blocks(((block, *decide_x_or_loc(x_loc, y, z)),))
 
     def set_blocks(self, changes) -> None:
-        """Apply a server batch while invalidating each render chunk once."""
+        """Keep the latest server state underneath any outstanding prediction."""
         dirty_chunks: set[int] = set()
-        for block, raw_x, raw_y, raw_z in changes:
-            x, y, z = int(raw_x), int(raw_y), int(raw_z)
-            if not 0 <= y < self.y_max or z not in (0, 1):
-                continue
-            block.location = Location(self, x, y, z)
-            rx = x // 16
-            with self._chunk_state_lock:
+        with self._chunk_state_lock:
+            for block, raw_x, raw_y, raw_z in changes:
+                x, y, z = int(raw_x), int(raw_y), int(raw_z)
+                if not 0 <= y < self.y_max or z not in (0, 1):
+                    continue
+                position = (x, y, z)
+                block.location = Location(self, x, y, z)
+                rx = x // 16
                 if rx in self._loading_chunks:
-                    self._pending_chunk_block_updates.setdefault(rx, {})[
-                        (x, y, z)
-                    ] = block
-            chunk = self._regions.get(rx)
-            if chunk is None:
-                continue
-            chunk[x % 16, y, z] = block
-            dirty_chunks.add(rx)
-        for rx in dirty_chunks:
-            self._mark_render_chunk_dirty(rx)
+                    self._pending_chunk_block_updates.setdefault(rx, {})[position] = block
+                pending = self._pending_blocks.get(position)
+                if pending is not None:
+                    pending.server_block = block
+                elif (chunk := self._regions.get(rx)) is not None:
+                    chunk[x % 16, y, z] = block
+                    dirty_chunks.add(rx)
+            for rx in dirty_chunks:
+                self._mark_render_chunk_dirty(rx)
+
+    def predict_blocks(self, changes: dict[tuple[int, int, int], Block]) -> str | None:
+        if not changes:
+            return None
+        with self._chunk_state_lock:
+            if any(
+                not (0 <= y < self.y_max and z in (0, 1) and self.is_chunk_loaded(x // 16))
+                for x, y, z in changes
+            ):
+                return None
+            prediction_id = uuid4().hex
+            self._block_predictions[prediction_id] = (
+                time.monotonic() + self.BLOCK_PREDICTION_TIMEOUT,
+                tuple(changes),
+            )
+            for position, block in changes.items():
+                if position not in self._pending_blocks:
+                    self._pending_blocks[position] = _PendingBlock(self.get_block(*position))
+                self._pending_blocks[position].predictions[prediction_id] = block
+                block.location = Location(self, *position)
+                self._show_block(position, block)
+            return prediction_id
+
+    def _show_block(self, position: tuple[int, int, int], block: Block) -> None:
+        x, y, z = position
+        rx = x // 16
+        self._regions[rx][x % 16, y, z] = block
+        self._mark_render_chunk_dirty(rx)
+
+    def finish_block_prediction(self, prediction_id: str) -> None:
+        with self._chunk_state_lock:
+            request = self._block_predictions.pop(prediction_id, None)
+            if request is None:
+                return
+            for position in request[1]:
+                pending = self._pending_blocks.get(position)
+                if pending is None or prediction_id not in pending.predictions:
+                    continue
+                pending.predictions.pop(prediction_id)
+                if pending.predictions:
+                    block = pending.predictions[next(reversed(pending.predictions))]
+                else:
+                    block = pending.server_block
+                    self._pending_blocks.pop(position)
+                self._show_block(position, block)
+
+    def expire_block_predictions(self) -> None:
+        now = time.monotonic()
+        with self._chunk_state_lock:
+            for prediction_id, (deadline, _) in tuple(self._block_predictions.items()):
+                if deadline <= now:
+                    self.finish_block_prediction(prediction_id)
+
+    def _discard_chunk_predictions(self, rx: int) -> None:
+        for position in tuple(self._pending_blocks):
+            if position[0] // 16 == rx:
+                self._show_block(position, self._pending_blocks.pop(position).server_block)
+
+    def predict_break(self, x: int, y: int, z: int) -> str | None:
+        with self._chunk_state_lock:
+            block = self.get_block(x, y, z)
+            if isinstance(block, AIR):
+                return None
+            changes = {(x, y, z): AIR()}
+            counterpart = None
+            if isinstance(block, PairedBlock):
+                counterpart = block.get_counterpart()
+            elif getattr(block, "top_block_id", None):
+                other = self.get_block(x, y + 1, z)
+                if other.block_id == block.top_block_id:
+                    counterpart = other
+            elif getattr(block, "bottom_block_id", None):
+                other = self.get_block(x, y - 1, z)
+                if other.block_id == block.bottom_block_id:
+                    counterpart = other
+            if counterpart is not None and counterpart.location is not None:
+                location = counterpart.location
+                changes[(int(location.x), int(location.y), int(location.z))] = AIR()
+            prediction_id = self.predict_blocks(changes)
+        if prediction_id is not None:
+            self.play_sound(block.break_sound, x, y, z)
+        return prediction_id
 
     def break_block(
         self, x_loc: int | Location, y: int | None = None, z: int | None = None
@@ -629,10 +719,8 @@ class ClientWorld:
         """
         x, y, z = decide_x_or_loc(x_loc, y, z)
         block = self.get_block(x, y, z)
-        if isinstance(block, AIR):
-            return
-        block.on_break()
-        self.play_sound(block.break_sound, block.location)
+        if not isinstance(block, AIR):
+            self.play_sound(block.break_sound, x, y, z)
         self.set_block(AIR(), x, y, z)
 
     def play_sound(

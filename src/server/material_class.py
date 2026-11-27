@@ -212,6 +212,14 @@ class Food(Material):
         return True
 
 
+def create_block_for_placement(stack):
+    create_block = getattr(stack.material, "create_block", None)
+    block = create_block() if callable(create_block) else None
+    if getattr(block, "workstation_kind", None) == "anvil":
+        block.damage = max(0, min(2, int(stack.nbt.get("anvil_damage", block.damage))))
+    return block
+
+
 class BlockItem(Material):
     target_block_id = None
     texture_size = 0.7

@@ -77,6 +77,9 @@ class AIR(Block):
 
 
 class TillableBlockMixin:
+    def may_handle_right_click(self, material) -> bool:
+        return self.accepts_item_use(material)
+
     till_sound = "item.hoe.till"
 
     @staticmethod
@@ -501,6 +504,9 @@ class GRASS_BLOCK(TillableBlockMixin, Block):
 
 @register_block
 class FARMLAND(Block):
+    def may_handle_right_click(self, material) -> bool:
+        return self.accepts_item_use(material)
+
     block_id = "farmland"
     name = "tile.farmland.name"
     _texture_path = "blocks.farmland_dry"
@@ -1036,8 +1042,7 @@ class PairedBlock(Block):
                 block_update=block_update,
             )
         except TypeError:
-            # ClientWorld has a smaller signature. This path is used by local
-            # break prediction, while authoritative placement stays server-side.
+            # Lightweight world adapters may omit the server update options.
             world.set_block(block, location)
 
     def _remove_counterpart(self) -> None:
@@ -1228,8 +1233,9 @@ class DoorBlock(PairedBlock):
     ):
         world = location.world
         upper_location = location.add(0, 1, 0)
+        max_height = world.y_max if hasattr(world, "y_max") else world.attribute.MAX_BUILD_HEIGHT
         if (
-            location.y + 1 >= world.attribute.MAX_BUILD_HEIGHT
+            location.y + 1 >= max_height
             or not world.get_block(upper_location).replaceable
             or not world.is_chunk_loaded(int(upper_location.x) // 16)
         ):
@@ -4319,10 +4325,13 @@ class NETHER_WART(Crop):
             self.location.add(0, -1, 0)).block_id != "soul_sand":
             self.location.world.break_block(self.location)
 
-    def place_at(self, location):
+    def get_state_for_placement(self, location, **kwargs):
         if location.world.get_block(location.add(0, -1, 0)).block_id != "soul_sand":
-            return False
-        return super().place_at(location)
+            return None
+        return self
+
+    def place_at(self, location):
+        return self.get_state_for_placement(location) is not None and super().place_at(location)
 
     def on_random_tick(self):
         if self.location is None:

@@ -156,6 +156,7 @@ def _handle_teleport(packet: dict, client: "Client") -> None:
         client.client_player.name = packet["name"]
     client.client_player.x = packet["x"]
     client.client_player.y = packet["y"]
+    logging.debug(f'Received server teleport to {packet["x"]}, {packet["y"]}')
     client.client_player.blocking = bool(packet.get("blocking", False))
     apply_bow_state = getattr(
         client.client_player.game_mode, "apply_server_bow_state", None
@@ -223,11 +224,11 @@ def _handle_teleport(packet: dict, client: "Client") -> None:
     client.handle_server_teleport(teleport_id)
 
 
-def _notify_break_result(client: "Client", x: int, y: int, z: int) -> None:
-    game_mode = getattr(getattr(client, "client_player", None), "game_mode", None)
-    handle_result = getattr(game_mode, "handle_break_result", None)
-    if callable(handle_result):
-        handle_result(int(x), int(y), int(z))
+@CLIENT_PACKET_DISPATCHER.handler("BlockPredictionAck")
+def _handle_block_prediction_ack(packet: dict, client: "Client") -> None:
+    prediction_id = packet["prediction_id"]
+    if isinstance(prediction_id, str):
+        client.client_world.finish_block_prediction(prediction_id)
 
 
 @CLIENT_PACKET_DISPATCHER.handler("BreakBlock")
@@ -236,7 +237,6 @@ def _handle_break_block(packet: dict, client: "Client") -> None:
     if 0 <= packet["y"] < world.y_max:
         world.clear_break_progress_at(packet["x"], packet["y"], packet["z"])
         world.break_block(packet["x"], packet["y"], packet["z"])
-        _notify_break_result(client, packet["x"], packet["y"], packet["z"])
 
 
 @CLIENT_PACKET_DISPATCHER.handler("BlockBreakProgress")
@@ -260,7 +260,6 @@ def _handle_block_break_correction(packet: dict, client: "Client") -> None:
         return
     world.set_block(block, x, y, z)
     world.clear_break_progress_at(x, y, z)
-    _notify_break_result(client, x, y, z)
 
 
 @CLIENT_PACKET_DISPATCHER.handler("BlockUpdate")
@@ -348,7 +347,6 @@ def _handle_block_update(packet: dict, client: "Client") -> None:
             block.write_nbt(block_data["nbt"])
         world.set_block(block, x, y, z)
         world.clear_break_progress_at(x, y, z)
-        _notify_break_result(client, x, y, z)
         if getattr(previous, "block_id", None) == "lava" and getattr(
             block, "block_id", None
         ) in {"stone", "cobblestone", "obsidian"}:

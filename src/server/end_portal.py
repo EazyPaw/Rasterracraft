@@ -22,7 +22,7 @@ def activate_end_portal(world, x, y):
     if getattr(world, "server", None) is None or getattr(world, "structure_build_mode", False):
         return False
     for left in range(x - 4, x + 1):
-        if portal_status(world, left, y) is True:
+        if portal_status(world, left, y):
             for dx in (1, 2, 3):
                 if world.get_block(left + dx, y, 0).block_id != "end_portal":
                     world.set_block(END_PORTAL(), left + dx, y, 0, block_update=False)

@@ -279,6 +279,17 @@ class Block(ABC):
         alternative = target_location.add(0, 0, other_z - target_location.z)
         return alternative if world.get_block(alternative).replaceable else None
 
+    def resolve_placement_location(self, target, *, player, context):
+        fore_place = bool(getattr(context, "fore_place", False))
+        location = self.get_placement_location(
+            target, player=player, fore_place=fore_place, context=context
+        )
+        if location is None and getattr(target.location.world, "structure_build_mode", False):
+            location = Block.get_placement_location(
+                self, target, player=player, fore_place=fore_place, context=context
+            )
+        return location
+
     def get_state_for_placement(
         self,
         location: Location,
@@ -353,6 +364,13 @@ class Block(ABC):
 
     def accepts_item_use(self, material) -> bool:
         return False
+
+    def may_handle_right_click(self, material) -> bool:
+        """Whether a click might interact with this block before placing an item."""
+        return (
+            self.accepts_item_use(material)
+            or type(self).on_right_click is not Block.on_right_click
+        )
 
     def on_exploded(self, power: float, source=None) -> bool:
         return self.breakable

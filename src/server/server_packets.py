@@ -345,18 +345,33 @@ def decode_packet(packet: dict, player: Player) -> None:
         decoded = decode_payload(packet, SERVERBOUND)
         if getattr(player, "_disconnecting", False) and decoded.name != "DisconnectAck":
             return
-        if (
-            getattr(getattr(player, "gamemode", None), "name_id", "survival")
-            == "spectator"
-            and decoded.name in _SPECTATOR_BLOCKED_PACKETS
-        ):
-            if any(
-                word in decoded.name
-                for word in ("Inventory", "Container", "Crafting")
+        prediction_id = (
+            decoded.get("prediction_id")
+            if decoded.name in {"RightClick", "BreakBlock"}
+            else None
+        )
+        try:
+            if (
+                getattr(getattr(player, "gamemode", None), "name_id", "survival")
+                == "spectator"
+                and decoded.name in _SPECTATOR_BLOCKED_PACKETS
             ):
-                player.sync_inventory()
-            return
-        SERVER_PACKET_DISPATCHER.dispatch_packet(decoded, player)
+                if any(
+                    word in decoded.name
+                    for word in ("Inventory", "Container", "Crafting")
+                ):
+                    player.sync_inventory()
+                return
+            SERVER_PACKET_DISPATCHER.dispatch_packet(decoded, player)
+        finally:
+            # Reliable block updates are queued before the acknowledgment.
+            # A rejected action also completes the client's prediction.
+            if isinstance(prediction_id, str) and len(prediction_id) == 32:
+                player.world.server.send_client_socket(
+                    player,
+                    {"__class__": "BlockPredictionAck", "prediction_id": prediction_id},
+                    "Forward",
+                )
     except PacketDecodeError as exc:
         logging.warning("Rejected serverbound packet: %s", exc)
 

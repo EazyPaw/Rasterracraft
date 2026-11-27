@@ -202,6 +202,7 @@ class ClientPlayer(Entity):
 
     def move_update(self):
         self.update_mouse_look()
+        self.world.expire_block_predictions()
         if self.dead or self.sleeping or not self.client.can_simulate_player(self):
             self._input_axis = 0
             self._input_descending = False

@@ -45,7 +45,7 @@ from .render_utils import (
 )
 from .sky import SkyMixin
 from .weather import WeatherMixin
-from .extensions import RenderExtensions
+from .extensions import RenderBackendError, RenderExtensions
 from .surface_cache import SurfaceCache
 from src.mods.bootstrap import preferred_shader_mode
 
@@ -974,7 +974,9 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     # 窗口大小变化：重建所有尺寸相关的资源
                     self.SCREEN_WIDTH, self.SCREEN_HEIGHT = event.size
                     self._configure_display(
-                        event.size, use_shader=self._shader_mode == "always"
+                        event.size, use_shader=self._shader_mode == "always" or (
+                            self._status_effect_shader is not None and not self._shader_is_offscreen
+                        )
                     )
                     pygame.display.set_caption("Rasterracraft - 0.0.1 SNAPSHOT")
                     pygame.display.set_icon(self.icon)
@@ -1023,7 +1025,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 effects_required = any(
                     value > 0.001 for value in self._frame_effect_strengths
                 ) or self._portal_effect_strength()[0] > 0.001
-                effects_required = effects_required or bool(self.extensions.run("requirements", self))
+                effects_required = bool(self.extensions.run("requirements", self)) or effects_required
                 self._begin_world_layer(effects_required)
                 if self.client.in_game and self.client.client_player is not None:
                     # ---- 游戏内渲染流程 ----
@@ -1118,6 +1120,12 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 pygame.display.flip()
                 clock.tick(250)
 
+            except RenderBackendError:
+                self.running = False
+                self.client.shutdown()
+                self.extensions.run("display_reset", self)
+                pygame.quit()
+                raise
             except pygame.error as e:
                 logging.debug(f"Pygame error during shutdown: {e}")
                 break
@@ -1290,6 +1298,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         if entities is None:
             entities = self.client_world.iter_entities()
             entities.sort(key=lambda entity: entity.y)
+        self._entity_render_may_have_written = bool(entities)
         for entity in entities:
             if self._entity_uses_depth_layer(entity):
                 if entity.z != z_filter:

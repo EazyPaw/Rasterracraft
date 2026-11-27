@@ -8,10 +8,11 @@ from src.client.GUI.inventory.crafting_table import CraftingTable
 from src.client.GUI.inventory.creative_inventory import CreativeInventory
 from src.client.GUI.inventory.hotbar import HotBar
 from src.client.GUI.survival_hud import SurvivalHUD
-from src.server.block_class import Block
-from src.server.blocks import AIR
+from src.server.block_class import Block, SLABS, SupportedBlock
+from src.server.blocks import AIR, WATER, PairedBlock
 from src.server.entity import Entity
 from src.server.location import Location
+from src.server.material_class import create_block_for_placement
 from abc import ABC
 
 if TYPE_CHECKING:
@@ -47,6 +48,7 @@ class GameMode(ABC):
 
         target = self.player.choosing_block
         packet = {"__class__": "RightClick"}
+        context = None
         location = getattr(target, "location", None)
         if location is None and isinstance(target, AIR):
             # Compact chunks share one location-less AIR instance.  A void
@@ -87,7 +89,81 @@ class GameMode(ABC):
                 }
         self._item_use_request_active = True
         self._begin_local_bow_use()
-        self.player.client.sent_packet(packet)
+        world = self.player.client.client_world
+        changes = self._placement_prediction(target, context)
+        prediction_id = world.predict_blocks(changes) if changes else None
+        self._send_block_action(packet, world, prediction_id)
+
+    def _placement_prediction(self, target, context):
+        player = self.player
+        if (
+            getattr(target, "location", None) is None
+            or getattr(player, "sleeping", False)
+            or getattr(player, "health", 1) <= 0
+        ):
+            return {}
+        stack = player.inventory[player.selected_slot]
+        if stack.is_empty() or target.may_handle_right_click(stack.material):
+            return {}
+        block = create_block_for_placement(stack)
+        if block is None:
+            return {}
+        world = target.location.world
+        if isinstance(block, WATER) and world.environment == -1:
+            return {}
+        location = block.resolve_placement_location(target, player=player, context=context)
+        if location is None:
+            return {}
+        x, y, z = int(location.x), int(location.y), int(location.z)
+        if not 0 <= y < world.y_max or not world.is_chunk_loaded(x // 16):
+            return {}
+        dx = x + 0.5 - (player.x + player.width * 0.5)
+        dy = y + 0.5 - (player.y + player.height * 0.5)
+        if dx * dx + dy * dy > (player.block_interaction_range + 0.75) ** 2:
+            return {}
+        block = block.get_state_for_placement(
+            location, player=player, context=context,
+            placement_face=getattr(context, "placement_face", None),
+        )
+        if block is None:
+            return {}
+        existing = world.get_block(x, y, z)
+        merges_slab = (
+            isinstance(block, SLABS) and type(existing) is type(block)
+            and block.slab_type == "double" and existing.slab_type != "double"
+        )
+        if not (existing.replaceable or merges_slab):
+            return {}
+        if isinstance(block, SupportedBlock) and not block.can_place_at(location):
+            return {}
+        changes = {(x, y, z): block}
+        if isinstance(block, PairedBlock):
+            other = block.get_counterpart_location_for(location)
+            changes[(int(other.x), int(other.y), int(other.z))] = block.make_counterpart()
+        for (block_x, block_y, block_z), placed in changes.items():
+            if int(player.z) == block_z and any(
+                box.translated(block_x, block_y).overlaps(
+                    player.x, player.y, player.x + player.width, player.y + player.height
+                )
+                for box in placed.get_collision_box()
+            ):
+                return {}
+        return changes
+
+    def _send_block_action(self, packet, world, prediction_id):
+        if prediction_id is not None:
+            packet["prediction_id"] = prediction_id
+        if not self.player.client.sent_packet(packet) and prediction_id is not None:
+            world.finish_block_prediction(prediction_id)
+
+    def _finish_local_break(self, x, y, z):
+        world = self.player.client.client_world
+        prediction_id = world.predict_break(x, y, z)
+        self._send_block_action(
+            {"__class__": "BreakBlock", "x": x, "y": y, "z": z},
+            world,
+            prediction_id,
+        )
 
     def _can_locally_draw_bow(self) -> bool:
         try:
@@ -251,15 +327,7 @@ class CreativeMode(GameMode):
                     "z": location.z,
                 }
             )
-            self.player.client.client_world.break_block(location)
-            self.player.client.sent_packet(
-                {
-                    "__class__": "BreakBlock",
-                    "x": location.x,
-                    "y": location.y,
-                    "z": location.z,
-                }
-            )
+            self._finish_local_break(location.x, location.y, location.z)
 
     def right_click_on_block(self, block: Block):
         super().right_click_on_block(block)
@@ -341,7 +409,6 @@ class SurvivalMode(GameMode):
         self.break_target = None
         self.break_progress = 0.0
         self._breaking_request_active = False
-        self.pending_break_target = None
         super().__init__(player)
         self.player.flyable = False
         self.player.flying = False
@@ -427,14 +494,6 @@ class SurvivalMode(GameMode):
             }
         )
 
-    def handle_break_result(self, x: int, y: int, z: int) -> None:
-        if self.pending_break_target is not None and self.pending_break_target[:3] == (
-            x,
-            y,
-            z,
-        ):
-            self.pending_break_target = None
-
     def left_click_on_block(self, block: Block):
         target = self.player.choosing_block
         if target is None:
@@ -445,11 +504,6 @@ class SurvivalMode(GameMode):
                 self.reset_breaking(notify_server=True)
                 return
             key = self._target_key(target)
-            if (
-                self.pending_break_target is not None
-                and self.pending_break_target[:3] == key[:3]
-            ):
-                return
             if self.break_target is None or tuple(self.break_target[:3]) != key[:3]:
                 self.reset_breaking()
                 self.break_target = key
@@ -473,16 +527,7 @@ class SurvivalMode(GameMode):
                 return
 
             x, y, z, _block_id = key
-            self.pending_break_target = key
-            self.player.client.client_world.break_block(x, y, z)
-            self.player.client.sent_packet(
-                {
-                    "__class__": "BreakBlock",
-                    "x": x,
-                    "y": y,
-                    "z": z,
-                }
-            )
+            self._finish_local_break(x, y, z)
             self.reset_breaking()
 
     def right_click_on_block(self, block: Block):

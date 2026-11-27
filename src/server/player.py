@@ -9,7 +9,6 @@ from src.server.attributes import (
     BOW_DRAWING_SPEED_MODIFIER,
     EATING_SPEED_MODIFIER,
 )
-from src.server.block_class import Block
 from src.server.damange_type import DamageType, FALL, GENERIC, STARVE
 from src.server.entity import Entity
 from src.server.experience import (
@@ -19,7 +18,7 @@ from src.server.experience import (
 from src.server.inventory import Inventory, serialize_inventory, stack_to_payload
 from src.server.item_class import EmptyItemStack, ItemStack
 from src.server.location import Location, decide_x_or_loc
-from src.server.material_class import Food
+from src.server.material_class import Food, create_block_for_placement
 from src.server.particles import ITEM, SPRINT_STEP
 from src.server.tags import DamageTag
 from src.server.world_class import World
@@ -366,39 +365,18 @@ class Player(Entity):
     def place_block_item(self, stack: ItemStack, target, context=None) -> bool:
         """Resolve and validate block-item placement entirely on the server."""
         target_location = getattr(target, "location", None)
-        create_block = getattr(stack.material, "create_block", None)
         if (
             stack is None
             or stack.is_empty()
             or target_location is None
             or target_location.world is not self.world
-            or not callable(create_block)
         ):
             return False
 
-        block = create_block()
+        block = create_block_for_placement(stack)
         if block is None:
             return False
-        if getattr(block, "workstation_kind", None) == "anvil":
-            block.damage = max(0, min(2, int(stack.nbt.get("anvil_damage", block.damage))))
-        place_location = block.get_placement_location(
-            target,
-            player=self,
-            fore_place=bool(getattr(context, "fore_place", False)),
-            context=context,
-        )
-        if place_location is None and self.world.structure_build_mode:
-            # Template editing must allow intentionally unsupported states
-            # (for example a floating torch).  Preserve a block's normal
-            # orientation logic when it succeeds, but fall back to the base
-            # replaceable-cell placement rule when survival checks reject it.
-            place_location = Block.get_placement_location(
-                block,
-                target,
-                player=self,
-                fore_place=bool(getattr(context, "fore_place", False)),
-                context=context,
-            )
+        place_location = block.resolve_placement_location(target, player=self, context=context)
         if place_location is None:
             return False
         try:
