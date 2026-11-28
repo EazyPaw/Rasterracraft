@@ -122,22 +122,32 @@ class AttributeInstance:
     @property
     def value(self) -> float:
         if self._dirty:
-            base_with_additions = self._base_value + sum(
-                modifier.amount
-                for modifier in self._modifiers.values()
-                if modifier.operation is AttributeOperation.ADD_VALUE
-            )
-            result = base_with_additions + sum(
-                base_with_additions * modifier.amount
-                for modifier in self._modifiers.values()
-                if modifier.operation is AttributeOperation.ADD_MULTIPLIED_BASE
-            )
-            for modifier in self._modifiers.values():
-                if modifier.operation is AttributeOperation.ADD_MULTIPLIED_TOTAL:
-                    result *= 1.0 + modifier.amount
-            self._cached_value = self.definition.sanitize(result)
+            self._cached_value = self._calculate_value(self.modifiers)
             self._dirty = False
         return self._cached_value
+
+    def value_with_modifier(self, modifier: AttributeModifier, enabled: bool) -> float:
+        current = self._modifiers.get(modifier.id)
+        if current == (modifier if enabled else None):
+            return self.value
+        modifiers = [current for current in self.modifiers if current.id != modifier.id]
+        if enabled:
+            modifiers.append(modifier)
+        return self._calculate_value(modifiers)
+
+    def _calculate_value(self, modifiers) -> float:
+        base_with_additions = self._base_value + sum(
+            modifier.amount for modifier in modifiers
+            if modifier.operation is AttributeOperation.ADD_VALUE
+        )
+        result = base_with_additions + sum(
+            base_with_additions * modifier.amount for modifier in modifiers
+            if modifier.operation is AttributeOperation.ADD_MULTIPLIED_BASE
+        )
+        for modifier in modifiers:
+            if modifier.operation is AttributeOperation.ADD_MULTIPLIED_TOTAL:
+                result *= 1.0 + modifier.amount
+        return self.definition.sanitize(result)
 
     @property
     def modifiers(self) -> tuple[AttributeModifier, ...]:

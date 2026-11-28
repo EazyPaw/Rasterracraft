@@ -47,13 +47,65 @@ def normalize_inventory_payload(payload, size: int = 36) -> list[dict]:
     return normalized
 
 
-def restore_inventory(inventory, payload) -> None:
+def restore_inventory(inventory, payload, *, skip_slots=()) -> None:
     for slot, entry in enumerate(normalize_inventory_payload(payload, len(inventory))):
+        if slot in skip_slots:
+            continue
         inventory[slot] = ItemStack(
             get_material_by_id(entry["id"]),
             entry["amount"],
             entry["nbt"],
         )
+
+
+def click_inventory_slot(container, slot, cursor: ItemStack, button: int):
+    """Apply a click to a slot that accepts the cursor stack."""
+    target = container[slot]
+    if cursor.is_empty():
+        if target.is_empty():
+            return None
+        if button == 1:
+            container[slot] = EmptyItemStack()
+            return target, target.amount
+        taken = (target.amount + 1) // 2
+        cursor = ItemStack(target.material, taken, target.nbt)
+        target.amount -= taken
+        if target.amount <= 0:
+            container[slot] = EmptyItemStack()
+        return cursor, taken
+
+    slot_limit = getattr(container, "slot_limit", lambda _slot, stack: stack.max_stack_size)
+    amount = cursor.amount if button == 1 else 1
+    if target.is_empty():
+        amount = min(amount, slot_limit(slot, cursor))
+        container[slot] = ItemStack(cursor.material, amount, cursor.nbt)
+    elif target.material == cursor.material and target.nbt == cursor.nbt:
+        amount = max(0, min(amount, slot_limit(slot, target) - target.amount))
+        target.amount += amount
+    else:
+        if cursor.amount > slot_limit(slot, cursor):
+            return None
+        container[slot] = cursor
+        return target, 0
+    cursor.amount -= amount
+    return (cursor if cursor.amount > 0 else EmptyItemStack()), 0
+
+
+def place_into_inventory_slot(container, slot: int, cursor: ItemStack, amount: int):
+    if not container.can_place(slot, cursor):
+        return None
+    target = container[slot]
+    limit = container.slot_limit(slot, cursor)
+    if target.is_empty():
+        moved = min(amount, cursor.amount, limit)
+        container[slot] = ItemStack(cursor.material, moved, cursor.nbt)
+    elif target.material == cursor.material and target.nbt == cursor.nbt:
+        moved = max(0, min(amount, cursor.amount, limit - target.amount))
+        target.amount += moved
+    else:
+        return None
+    cursor.amount -= moved
+    return cursor if cursor.amount > 0 else EmptyItemStack()
 
 
 def stack_to_payload(stack: ItemStack) -> dict:
@@ -124,6 +176,19 @@ class Inventory:
 
     def slot_limit(self, slot: int, stack: ItemStack) -> int:
         return stack.max_stack_size
+
+    def distribute_cursor(self, slots, cursor: ItemStack, button: int) -> ItemStack:
+        valid = self._normalize_slots(slots)
+        if not valid or cursor.is_empty() or button not in (1, 3):
+            return cursor
+        amount = cursor.amount // len(valid) if button == 1 else 1
+        for slot in valid:
+            if amount == 0 or cursor.is_empty():
+                break
+            remaining = place_into_inventory_slot(self, slot, cursor, amount)
+            if remaining is not None:
+                cursor = remaining
+        return cursor
 
     @staticmethod
     def copy_stack(stack: ItemStack, amount: int | None = None) -> ItemStack:

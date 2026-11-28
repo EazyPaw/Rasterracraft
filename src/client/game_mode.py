@@ -8,6 +8,7 @@ from src.client.GUI.inventory.crafting_table import CraftingTable
 from src.client.GUI.inventory.creative_inventory import CreativeInventory
 from src.client.GUI.inventory.hotbar import HotBar
 from src.client.GUI.survival_hud import SurvivalHUD
+from src.server.attributes import BLOCKING_SPEED_MODIFIER
 from src.server.block_class import Block, SLABS, SupportedBlock
 from src.server.blocks import AIR, WATER, PairedBlock
 from src.server.entity import Entity
@@ -89,6 +90,7 @@ class GameMode(ABC):
                 }
         self._item_use_request_active = True
         self._begin_local_bow_use()
+        self._begin_local_blocking(target)
         world = self.player.client.client_world
         changes = self._placement_prediction(target, context)
         prediction_id = world.predict_blocks(changes) if changes else None
@@ -228,19 +230,45 @@ class GameMode(ABC):
         charge = max(0.0, time.perf_counter() - self._bow_use_started_at)
         return min(1.0, (charge * charge + charge * 2.0) / 3.0)
 
-    def stop_item_use(self, *, notify_server: bool = True) -> None:
-        if notify_server and self._item_use_request_active:
-            self.player.client.sent_packet(
-                {"__class__": "PlayerAction", "action": "stop_item_use"}
+    def _begin_local_blocking(self, target=None) -> None:
+        player = self.player
+        if getattr(player, "sleeping", False) or getattr(player, "health", 1) <= 0:
+            return
+        stack = player.inventory[player.selected_slot]
+        if stack.is_empty() or getattr(stack.material, "tool_type", None) != "sword":
+            return
+        if target is None or not target.may_handle_right_click(stack.material):
+            self._set_local_blocking(True)
+
+    def _set_local_blocking(self, blocking: bool) -> None:
+        if bool(getattr(self.player, "blocking", False)) != blocking:
+            self.player.blocking = blocking
+            self.reconcile_attribute_predictions()
+
+    def reconcile_attribute_predictions(self) -> None:
+        if self.player.blocking:
+            self.player.add_attribute_modifier(
+                "movement_speed", BLOCKING_SPEED_MODIFIER, replace=True,
             )
+        else:
+            self.player.remove_attribute_modifier("movement_speed", BLOCKING_SPEED_MODIFIER.id)
+
+    def stop_item_use(self, *, notify_server: bool = True) -> None:
+        was_using = self._item_use_request_active
         self._item_use_request_active = False
+        self._set_local_blocking(False)
         self.player.using_bow = False
         self.player.bow_draw_ticks = 0
         self._bow_use_started_at = None
+        if notify_server and was_using:
+            self.player.client.sent_packet(
+                {"__class__": "PlayerAction", "action": "stop_item_use"}
+            )
 
     def left_click_on_entity(self, entity: Entity):
         if entity is None or self.player.client.hold_mouse_buttons[0]:
             return
+        self._set_local_blocking(False)
         self.player.client.sent_packet(
             {
                 "__class__": "AttackEntity",
@@ -260,6 +288,7 @@ class GameMode(ABC):
             return
         self._item_use_request_active = True
         self._begin_local_bow_use()
+        self._begin_local_blocking()
         self.player.client.sent_packet(
             {
                 "__class__": "InteractEntity",
@@ -379,6 +408,7 @@ class CreativeMode(GameMode):
         if not 0 <= slot < min(9, len(self.player.inventory)):
             return
         self.stop_item_use(notify_server=True)
+        self.player.selected_hotbar_locally = True
         self.player.selected_slot = slot
         self.player.client.sent_packet(
             {
@@ -509,6 +539,7 @@ class SurvivalMode(GameMode):
                 self.break_target = key
                 self.break_progress = 0.0
             self._breaking_request_active = True
+            self._set_local_blocking(False)
             self.break_progress = min(
                 1.0, self.break_progress + self._destroy_delta(target)
             )

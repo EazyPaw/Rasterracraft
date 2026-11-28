@@ -397,7 +397,9 @@ def _handle_player_move(packet: dict, player: Player) -> None:
     except (KeyError, TypeError, ValueError, OverflowError):
         return
     if sequence > getattr(player, "_last_queued_input", -1) and len(player._movement_inputs) < 100:
-        player._movement_inputs.append(dict(packet))
+        # Item-use packets are handled on the socket thread. Preserve the
+        # server's blocking state before subsequent packets change it.
+        player._movement_inputs.append({**packet, "blocking": bool(getattr(player, "blocking", False))})
         player._last_queued_input = sequence
 
 
@@ -637,16 +639,23 @@ def _handle_inventory_click(packet: dict, player: Player) -> None:
         player.sync_inventory()
 
 
+def _inventory_confirmation(packet: dict) -> dict:
+    sequence = packet.get("click_sequence")
+    return {"click_sequence": sequence} if type(sequence) is int and sequence > 0 else {}
+
+
 @SERVER_PACKET_DISPATCHER.handler("ContainerClick")
 def _handle_container_click(packet: dict, player: Player) -> None:
+    options = _inventory_confirmation(packet)
     try:
         player.container_click(
             str(packet.get("container", "")),
             packet.get("slot"),
             int(packet.get("button")),
+            **options,
         )
     except (TypeError, ValueError, IndexError):
-        player.sync_inventory()
+        player.sync_inventory(**options)
 
 
 @SERVER_PACKET_DISPATCHER.handler("CloseFurnace")
@@ -725,21 +734,24 @@ def _handle_container_swap(packet: dict, player: Player) -> None:
 
 @SERVER_PACKET_DISPATCHER.handler("ContainerDrop")
 def _handle_container_drop(packet: dict, player: Player) -> None:
+    options = _inventory_confirmation(packet)
     try:
         player.drop_container(
             str(packet.get("container", "inventory")),
             packet.get("slot"),
             cursor=bool(packet.get("cursor", False)),
             amount=packet.get("amount"),
+            **options,
         )
     except (TypeError, ValueError, IndexError):
-        player.sync_inventory()
+        player.sync_inventory(**options)
 
 
 @SERVER_PACKET_DISPATCHER.handler("CreativeSetSlot")
 def _handle_creative_set_slot(packet: dict, player: Player) -> None:
+    options = _inventory_confirmation(packet)
     if getattr(player.gamemode, "name_id", "survival") != "creative":
-        player.sync_inventory()
+        player.sync_inventory(**options)
         return
     try:
         item_payload = packet.get("item", packet)
@@ -754,7 +766,7 @@ def _handle_creative_set_slot(packet: dict, player: Player) -> None:
             player.inventory[slot] = item
     except (TypeError, ValueError):
         pass
-    player.sync_inventory()
+    player.sync_inventory(**options)
 
 
 @SERVER_PACKET_DISPATCHER.handler("CreativeClearInventory")
@@ -789,6 +801,7 @@ def _handle_container_drag(packet: dict, player: Player) -> None:
         str(packet.get("container", "")),
         packet.get("slots", []),
         button,
+        **_inventory_confirmation(packet),
     )
 
 

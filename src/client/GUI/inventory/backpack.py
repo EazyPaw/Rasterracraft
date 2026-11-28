@@ -564,14 +564,7 @@ class Backpack(GUI):
         """
         descriptor = self._slot_descriptor(slot)
         if descriptor is not None:
-            self.render.client.sent_packet(
-                {
-                    "__class__": "ContainerClick",
-                    "container": descriptor[0],
-                    "slot": descriptor[1],
-                    "button": 1,
-                }
-            )
+            self._send_slot_click(descriptor, 1)
             return
         target = self._get_slot_stack(slot)
         if self._is_empty(self.dragging_item):
@@ -590,14 +583,7 @@ class Backpack(GUI):
         """
         descriptor = self._slot_descriptor(slot)
         if descriptor is not None:
-            self.render.client.sent_packet(
-                {
-                    "__class__": "ContainerClick",
-                    "container": descriptor[0],
-                    "slot": descriptor[1],
-                    "button": 3,
-                }
-            )
+            self._send_slot_click(descriptor, 3)
             return
         target = self._get_slot_stack(slot)
         if self._is_empty(self.dragging_item):
@@ -609,6 +595,19 @@ class Backpack(GUI):
                     self._clear_slot(slot)
             return
         self._place_one_or_swap_with_slot(slot)
+
+    def _send_slot_click(self, descriptor, button):
+        container, slot = descriptor
+        client = self.render.client
+        if container == "inventory":
+            client.client_player.click_inventory_item(slot, button)
+            return
+        client.sent_packet({
+            "__class__": "ContainerClick",
+            "container": container,
+            "slot": slot,
+            "button": button,
+        })
 
     def _start_drag(self, button, slot):
         """
@@ -640,7 +639,7 @@ class Backpack(GUI):
         注意：capacity 检查必须基于「光标 + 预览槽位」的总物品数，
         而非仅光标上的余数（整除时光标为0但预览槽位中有物品，应允许继续拖拽）。
         """
-        if slot is None or self.drag_button not in (1, 3):
+        if slot is None or slot == self.drag_start_slot or self.drag_button not in (1, 3):
             return
         if slot not in self.drag_slots:
             # 计算当前可供分配的总物品数（光标余数 + 已在预览槽位中的物品）
@@ -654,29 +653,21 @@ class Backpack(GUI):
 
             if total_available > 0 and self._drag_material is not None:
                 # 用总物品数构造临时 ItemStack 来检查槽位容量
-                temp_source = ItemStack(self._drag_material, total_available)
+                temp_source = self._copy_stack(self.dragging_item, total_available)
                 if self._can_add_to_slot(slot, source=temp_source):
                     self.drag_slots.append(slot)
                     self.drag_moved = True  # 标记发生了移动（区别于原地点击）
                     # 实时应用预览：将物品立即放入拖拽路径上的所有槽位
 
     def _finish_drag(self):
-        """
-        拖拽结束：物品已在实时预览中放入槽位，余数留在光标。
-        此处仅做状态清理，物品保持不动。
-        """
+        """提交拖拽路径并预测放入背包槽位的物品。"""
         inventory_slots = [slot for slot in self.drag_slots if isinstance(slot, int)]
         crafting_slots = [
             slot[1] for slot in self.drag_slots if self._is_crafting_slot(slot)
         ]
         if inventory_slots:
-            self.render.client.sent_packet(
-                {
-                    "__class__": "ContainerDrag",
-                    "container": "inventory",
-                    "slots": inventory_slots,
-                    "button": self.drag_button,
-                }
+            self.render.client.client_player.drag_inventory_items(
+                inventory_slots, self.drag_button
             )
         if crafting_slots:
             self.render.client.sent_packet(
@@ -789,14 +780,7 @@ class Backpack(GUI):
         """
         if self._is_empty(self.dragging_item):
             return
-        self.render.client.sent_packet(
-            {
-                "__class__": "ContainerDrop",
-                "container": "inventory",
-                "cursor": True,
-                "amount": 1 if single else None,
-            }
-        )
+        self.render.client.client_player.drop_inventory_item(None, single=single)
 
     def _drop_slot_item(self, slot, single=False):
         """
@@ -809,6 +793,9 @@ class Backpack(GUI):
             return
         target = self._get_slot_stack(slot)
         if self._is_empty(target):
+            return
+        if descriptor[0] == "inventory":
+            self.render.client.client_player.drop_inventory_item(descriptor[1], single=single)
             return
         self.render.client.sent_packet(
             {

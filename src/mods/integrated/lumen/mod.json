@@ -1,0 +1,20 @@
+{
+  "namespace": "lumen",
+  "name": "Lumen · 光境",
+  "authors": [
+    "PyCraft2D"
+  ],
+  "version": "1.9.1",
+  "description": "纯客户端 GPU 画质模组。末地拥有紫色环境光和浓雾，主世界拥有雨后泛光圆环彩虹、两种体积光、种子绑定的像素远景与动态天气。支持主菜单热启停和模组菜单配置。",
+  "game_versions": ">=0.0.1,<0.1.0",
+  "hot_load": true,
+  "hot_unload": true,
+  "priority": 900,
+  "render_backend": "opengl",
+  "entrypoints": {
+    "client": "client"
+  },
+  "dependencies": [],
+  "client": "required",
+  "server": "unsupported"
+}

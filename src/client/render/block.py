@@ -8,6 +8,7 @@
 
 import math as _math
 import os
+from time import perf_counter_ns
 from typing import TYPE_CHECKING, Optional
 
 import pygame
@@ -144,7 +145,7 @@ class BlockRenderMixin:
             sky_ratio = 0.0
         b_key, b = quantize_unit(brightness, BLOCK_LIGHT_LEVELS)
         r_key, sky_ratio = quantize_unit(sky_ratio, BLOCK_RATIO_LEVELS)
-        key = (b_key, r_key, sky_color, environment, occlusion)
+        key = (b_key, r_key, sky_color if r_key else None, environment, occlusion)
 
         cache = self.corner_color_cache
         if key in cache:
@@ -203,6 +204,25 @@ class BlockRenderMixin:
         versions = getattr(self.client_world, "_render_chunk_versions", {})
         revision = getattr(getattr(self, "extensions", None), "material_revision", 0)
         return tuple((rx, versions.get(rx, 0)) for rx in range(first_rx, last_rx + 1)) + (("materials", revision),)
+
+    def _block_section_has_geometry(self, section_x, section_y, version_key):
+        key = (section_x, section_y, version_key)
+        cache = getattr(self, "block_section_geometry_cache", None)
+        if cache is None:
+            cache = self.block_section_geometry_cache = {}
+        if key not in cache:
+            if len(cache) >= 1024:
+                cache.clear()
+            x0 = section_x * self.BLOCK_SECTION_WIDTH
+            y0 = section_y * self.BLOCK_SECTION_HEIGHT
+            get_block = self.client_world.get_block
+            cache[key] = any(
+                block is not None and block.block_id != "air"
+                for x in range(x0, x0 + self.BLOCK_SECTION_WIDTH)
+                for y in range(y0, y0 + self.BLOCK_SECTION_HEIGHT)
+                for block in (get_block(x, y, 0), get_block(x, y, 1))
+            )
+        return cache[key]
 
     def _texture_path_can_animate(self, texture_path: str | None) -> bool:
         if not texture_path:
@@ -587,8 +607,9 @@ class BlockRenderMixin:
                         if (
                             b0 is None
                             or b0.block_id != first_block_id
-                            or b1 is None
-                            or b1.block_id != "air"
+                            or b0.light_source != first_block.light_source
+                            or b0.has_transparent_pixels != first_block.has_transparent_pixels
+                            or (b0.has_transparent_pixels and b1 is not None and b1.block_id != "air")
                             or b0.render_offset_blocks != (0.0, 0.0)
                             or id(b0.get_texture(block_size)) != first_tex_id
                         ):
@@ -634,7 +655,7 @@ class BlockRenderMixin:
                             ((y + 1) - cam_y + 0.5) * block_size + height // 2
                         )
                         blits.append((tile, (sx, sy)))
-                target.blits(blits)
+                target.blits(blits, doreturn=False)
                 return
 
         for x in range(x_start, x_end + 1):
@@ -737,6 +758,8 @@ class BlockRenderMixin:
             cache.move_to_end(key)
             return cache[key]
 
+        profile = getattr(self, "frame_profile", None)
+        started = perf_counter_ns() if profile else 0
         padding = self._get_block_section_render_padding(
             section_x, section_y, version_key
         )
@@ -809,6 +832,8 @@ class BlockRenderMixin:
         bounds = getattr(self, "block_section_bounds", None)
         if bounds is not None:
             bounds[surface] = surface.get_bounding_rect()
+        if profile:
+            profile.detail("blocks.section_rebuild", started)
         return surface
 
     def _trim_distant_animated_sections(
@@ -875,6 +900,8 @@ class BlockRenderMixin:
             seen.add(candidate)
 
             version_key = self._get_block_section_version_key(section_x)
+            if not self._block_section_has_geometry(section_x, section_y, version_key):
+                continue
             if self._block_section_requires_direct_draw(
                 section_x, section_y, version_key
             ):
@@ -954,11 +981,14 @@ class BlockRenderMixin:
         velocity_x = 0.0 if last_cam is None else cam_x - last_cam[0]
         velocity_y = 0.0 if last_cam is None else cam_y - last_cam[1]
         self._last_block_cache_cam = (cam_x, cam_y)
+        visible_start = perf_counter_ns()
 
         for section_x in range(sx_start, sx_end + 1):
             x0 = section_x * section_w
             version_key = self._get_block_section_version_key(section_x)
             for section_y in range(sy_start, sy_end + 1):
+                if not self._block_section_has_geometry(section_x, section_y, version_key):
+                    continue
                 y0 = section_y * section_h
                 y1 = y0 + section_h - 1
                 if self._block_section_requires_direct_draw(
@@ -1015,18 +1045,24 @@ class BlockRenderMixin:
                     screen.blit(section, (int(dest_x - padding) + bounds.x,
                                           int(dest_y - padding) + bounds.y), bounds)
 
+        profile = getattr(self, "frame_profile", None)
+        started = perf_counter_ns() if profile else 0
         self._trim_distant_animated_sections(sx_start, sx_end, sy_start, sy_end)
-        self._prefetch_block_sections(
-            sx_start,
-            sx_end,
-            sy_start,
-            sy_end,
-            velocity_x,
-            velocity_y,
-            sky_light_weight,
-            sky_color,
-            lighting_key,
-        )
+        # Prefetch only while visible terrain has left time in this frame.
+        if perf_counter_ns() - visible_start < 3_000_000:
+            self._prefetch_block_sections(
+                sx_start,
+                sx_end,
+                sy_start,
+                sy_end,
+                velocity_x,
+                velocity_y,
+                sky_light_weight,
+                sky_color,
+                lighting_key,
+            )
+        if profile:
+            profile.detail("blocks.cache_maintenance_and_prefetch", started)
         return True
 
     def draw_block(self) -> None:
@@ -1470,25 +1506,13 @@ class BlockRenderMixin:
         # ---- 7. 光照纹理缓存 ----
         # Surface 本身作为缓存键会保留对象引用，避免旧纹理淘汰后 Python
         # 复用 id，导致静水/流水或不同裁切相位命中错误的光照纹理。
-        sky_key = (
-            sky_color[0] // BLOCK_TINT_COLOR_STEP,
-            sky_color[1] // BLOCK_TINT_COLOR_STEP,
-            sky_color[2] // BLOCK_TINT_COLOR_STEP,
-        )
         key = (
-            block.block_id,
             tex,
-            getattr(self.client_world, "environment", 0),
-            (ao_tl, ao_tr, ao_bl, ao_br),
-            q_ftl,
-            q_ftr,
-            q_fbl,
-            q_fbr,
-            q_sr_tl,
-            q_sr_tr,
-            q_sr_bl,
-            q_sr_br,
-            sky_key,
+            bs,
+            color_tl,
+            color_tr,
+            color_bl,
+            color_br,
         )
 
         cache = self.lit_tex_cache

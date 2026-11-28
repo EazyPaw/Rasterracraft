@@ -24,6 +24,7 @@ from src.server.block_collision import EMPTY, coerce_collision_shape
 from src.server.attributes import (
     AttributeMap,
     AttributeModifier,
+    BLOCKING_SPEED_MODIFIER,
     SPRINTING_SPEED_MODIFIER,
 )
 from src.server.status_effects import (
@@ -1280,12 +1281,18 @@ class Entity:
         multiplier *= self.speed_factor
         return multiplier
 
-    def get_move_acceleration(self) -> float:
+    def get_move_acceleration(self, *, blocking: bool | None = None) -> float:
+        move_speed = (
+            self.move_speed if blocking is None
+            else self.get_attribute_instance("movement_speed").value_with_modifier(
+                BLOCKING_SPEED_MODIFIER, blocking
+            )
+        )
         try:
             if self.flying:
                 speed_scale = max(0.0, self.get_attribute_value("flying_speed") / 0.4)
             else:
-                speed_scale = max(0.0, float(getattr(self, "move_speed", 0.1)) / 0.1)
+                speed_scale = max(0.0, float(move_speed) / 0.1)
         except (TypeError, ValueError):
             speed_scale = 1.0
 
@@ -1299,10 +1306,10 @@ class Entity:
                 efficiency = self.get_attribute_value("water_movement_efficiency")
                 if not self.on_ground:
                     efficiency *= 0.5
-                base += (float(getattr(self, "move_speed", 0.1)) - base) * efficiency
+                base += (float(move_speed) - base) * efficiency
         elif self.on_ground:
             slipperiness = max(1.0e-6, self.get_ground_friction() * self.air_friction)
-            base = float(getattr(self, "move_speed", 0.1)) * 0.16277136 / (
+            base = float(move_speed) * 0.16277136 / (
                 slipperiness * slipperiness * slipperiness
             )
         else:
@@ -1365,12 +1372,19 @@ class Entity:
         if not axis and tap in (-1, 1):
             self.update_body_facing(tap)
         self.update_body_facing(axis, controls.get("mouse_active") is True)
-        self.sprinting = bool(controls.get("sprinting")) and not getattr(self, "blocking", False)
+        blocking = controls.get("blocking")
+        self.sprinting = bool(controls.get("sprinting")) and not (
+            getattr(self, "blocking", False) if blocking is None else blocking
+        )
         if axis and (axis > 0) != (self.facing == 1):
             self.sprinting = False
         self.jumping = controls.get("jumping") is True
         if axis:
-            self.motion.x += axis * self.get_move_acceleration()
+            acceleration = (
+                self.get_move_acceleration() if blocking is None
+                else self.get_move_acceleration(blocking=blocking)
+            )
+            self.motion.x += axis * acceleration
         if controls.get("descending") is True:
             Entity.handle_shift(self)
 

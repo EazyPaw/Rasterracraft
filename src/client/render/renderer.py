@@ -46,6 +46,7 @@ from .render_utils import (
 from .sky import SkyMixin
 from .weather import WeatherMixin
 from .extensions import RenderBackendError, RenderExtensions
+from .frame_profile import FrameProfile
 from .surface_cache import SurfaceCache
 from src.mods.bootstrap import preferred_shader_mode
 
@@ -84,6 +85,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         self.client = client
         self.client_world = client.client_world
         self.extensions = RenderExtensions()
+        self.frame_profile = None
         self._render_thread_id = threading.get_ident()
         # Session teardown must wait until the current world/GUI frame finishes.
         self.session_lock = threading.RLock()
@@ -709,6 +711,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
             "tinted_surface_cache",
             "partial_alpha_surface_cache",
             "block_section_cache",
+            "block_section_geometry_cache",
             "block_section_bounds",
             "block_section_surface_pool",
             "block_section_padding_cache",
@@ -946,7 +949,17 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         if not self.extensions.run("sky", self):
             super().draw_sky()
 
-    def start(self) -> None:
+    def start(self, *, profile_frames: bool = False) -> None:
+        profile = FrameProfile() if profile_frames else None
+        self.frame_profile = profile
+        try:
+            self._run_loop()
+        finally:
+            self.frame_profile = None
+            if profile is not None:
+                profile.close()
+
+    def _run_loop(self) -> None:
         """启动渲染主循环。
 
         每帧执行：
@@ -958,8 +971,12 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         self.running = True
         self.sky_base = (120, 167, 255)
         clock = pygame.time.Clock()
+        profile = self.frame_profile
+        mark = profile.mark if profile is not None else None
 
         while self.running:
+            if profile is not None:
+                profile.begin()
             self.extensions.drain()
             # ---- 事件处理 ----
             self.events = pygame.event.get()
@@ -1008,6 +1025,8 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
 
             self._sync_text_input_state()
             self.update_block_size()
+            if mark:
+                mark("events_and_resize")
 
             # 退出检查
             if not self.running or self.client.is_shutting_down:
@@ -1016,6 +1035,8 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
 
             self.session_lock.acquire()
             try:
+                if mark:
+                    mark("session_lock_wait")
                 shader_frame_presented = False
                 self._frame_effect_strengths = (
                     self._status_effect_strengths()
@@ -1027,43 +1048,70 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 ) or self._portal_effect_strength()[0] > 0.001
                 effects_required = bool(self.extensions.run("requirements", self)) or effects_required
                 self._begin_world_layer(effects_required)
-                if self.client.in_game and self.client.client_player is not None:
+                in_game = self.client.in_game and self.client.client_player is not None
+                if mark:
+                    mark("render_setup")
+                if in_game:
                     # ---- 游戏内渲染流程 ----
                     self.draw_sky()  # 天空背景（来自 SkyMixin）
+                    if mark:
+                        mark("sky")
                     self.camera.update()
+                    if mark:
+                        mark("camera")
                     self.extensions.run("background", self)
+                    if mark:
+                        mark("scenery")
                     background_entities, foreground_entities = (
                         self._collect_visible_entities()
                     )
                     self.draw_structure_build_overlay()
                     self.draw_entities(z_filter=1, entities=background_entities)
                     self.extensions.run("pre_terrain", self, background_entities)
+                    if mark:
+                        mark("background_entities")
                     self.draw_block()  # 方块绘制（来自 BlockRenderMixin）
+                    if mark:
+                        mark("blocks")
                     self.extensions.run("terrain", self)
+                    if mark:
+                        mark("terrain_effects")
                     self.draw_structure_build_outline()
                     if self.debug:
                         self.draw_biome_debug_overlay()
                     self.draw_precipitation()
+                    if mark:
+                        mark("weather_and_structure_overlay")
                     self.draw_entities(z_filter=0, entities=foreground_entities)
                     self.extensions.run("occluders", self)
+                    if mark:
+                        mark("foreground_entities")
 
                     self.client.particle_manager.draw(self, z_filter=1)
                     self.client.particle_manager.draw(self, z_filter=0)
+                    if mark:
+                        mark("particles")
                     self.draw_hovered_block_outline()
                     self.draw_destroy_progress()
                     self.client.client_player.skeleton.update()
                     self.extensions.run("player_occluder", self, True)
                     self.draw_player()
                     self.extensions.run("player_occluder", self, False)
+                    if mark:
+                        mark("player_and_selection")
                     self.draw_lightning()
                     self.extensions.run("world", self)
                     self._apply_bow_view_zoom()
                     self.draw_portal_effect()
                     self.draw_sleep_overlay()
+                    if mark:
+                        mark("world_effects")
                     # Escape/menu events originate on InGameThread. Defer
                     # native readback until this complete world frame, before
                     # pause/death screens or other GUI layers are painted.
                     self._process_world_capture_requests()
+                    if mark:
+                        mark("world_capture")
                     offscreen_effect_frame = (
                         self._shader_is_offscreen
                         and self.shader_effects_enabled
@@ -1077,6 +1125,8 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                         # compositing differ by at most one 8-bit color step.
                         self._frame_uses_gui_layer = False
                         self._present_shader_frame(self._frame_effect_strengths)
+                        if mark:
+                            mark("composite")
                         shader_frame_presented = True
                     else:
                         self._frame_uses_gui_layer = (
@@ -1113,12 +1163,31 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     self._frame_uses_gui_layer = False
                     self.draw_gui()
 
+                if mark:
+                    mark("gui")
                 if self.shader_effects_enabled and (
                     not self._shader_is_offscreen or effects_required
                 ) and not shader_frame_presented:
                     self._present_shader_frame(self._frame_effect_strengths)
+                    if mark:
+                        mark("composite")
                 pygame.display.flip()
-                clock.tick(250)
+                if mark:
+                    mark("display_flip")
+                frame_ms = clock.tick(250)
+                if mark:
+                    mark("fps_limit")
+                    scene = f"world:{self.client_world.environment}" if in_game else "menu"
+                    camera = (self.camera.x, self.camera.y) if in_game else None
+                    viewport = (self.SCREEN_WIDTH, self.SCREEN_HEIGHT)
+                    block_size = self.block_size if in_game else None
+                    backend = ("offscreen_gl" if self._shader_is_offscreen else "native_gl"
+                               ) if self.shader_effects_enabled else "software"
+                if self.client.trace_movement and self.client.in_game and frame_ms >= 50:
+                    logging.debug(
+                        "Movement trace slow frame ms=%d tick=%d camera=(%.3f, %.3f)",
+                        frame_ms, self.client.client_ticks, self.camera.x, self.camera.y,
+                    )
 
             except RenderBackendError:
                 self.running = False
@@ -1131,6 +1200,8 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 break
             finally:
                 self.session_lock.release()
+            if profile is not None:
+                profile.finish(scene, camera, viewport, block_size, backend)
 
         # 退出按钮会在后台继续完成存档和线程清理。pygame
         # 由创建并驱动窗口的渲染主线程关闭，避免跨线程退出死锁。

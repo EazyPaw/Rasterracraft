@@ -7,15 +7,18 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from time import perf_counter
 from typing import TYPE_CHECKING, Literal
 
 from .host import receive_message, send_message
 from .manager import ModError, ModManager, RestartRequired
+from .manifest import ModInfo
 from .types import HostStatus, NetworkMod
 
 if TYPE_CHECKING:
@@ -36,6 +39,7 @@ class ClientModService:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ModHost")
         self.start_future: Future[HostStatus] | None = None
         self.errors: list[str] = []
+        self.pending_removals: dict[Path, ModInfo] = {}
         try:
             self.desired = self.manager.read_enabled()
         except Exception as error:
@@ -141,18 +145,21 @@ class ClientModService:
         namespace = self.manager.resolve_key(namespace)
         if namespace not in self.manager.catalog:
             raise ModError(f"Unknown Mod: {namespace}")
+        if enabled and self.manager.catalog[namespace].path in self.pending_removals:
+            raise ModError("Mod is scheduled for deletion")
         self.busy = True
         started = perf_counter()
         action = "enable" if enabled else "disable"
         logging.info("[Mods][coordinator] request: action=%s mod=%s previous=%s", action, namespace, sorted(self.desired))
-        desired = (self.desired | {namespace} if enabled else self.desired - {namespace}) & self.manager.catalog.keys()
         local_change = None
         remote_prepared = False
         old_desired = set(self.desired)
+        current = {self.manager.resolve_key(key) for key in old_desired} & self.manager.catalog.keys()
+        desired = current | {namespace} if enabled else current - {namespace}
         saved = False
         try:
             self.manager.ordered(desired)
-            changed = old_desired ^ desired
+            changed = current ^ desired
             if changed and all(not self.manager.catalog[key].supports("server") for key in changed):
                 result = self._set_client_only(desired)
                 return result or ("enabled" if enabled else "disabled")
@@ -206,6 +213,46 @@ class ClientModService:
         finally:
             self.busy = False
 
+    def delete_mod(self, info: ModInfo) -> Literal["deleted", "deleteRestart"]:
+        self.assert_menu()
+        if self.busy or self.manager.candidates.get(info.path) != info:
+            raise ModError("Mod is unavailable")
+        self._check_removal_source(info)
+        key = self.manager.key_for(info)
+        if key in self.desired:
+            self.set_enabled(key, False)
+        if info.path.is_dir() and (
+            any(record.ctx.info.path == info.path for record in self.manager.loaded)
+            or (info.supports("server") and info.namespace in self.server_status.get("loaded", []))
+        ):
+            self.pending_removals[info.path] = info
+            return "deleteRestart"
+        self._remove_mod_source(info)
+        self.refresh()
+        return "deleted"
+
+    def _check_removal_source(self, info: ModInfo) -> None:
+        path = info.path
+        directory = self.manager.directory
+        if (info.integrated or directory.resolve() != directory or path.parent != directory
+                or path.resolve() != path):
+            raise ModError("Mod source cannot be deleted")
+        if ModInfo.read(path) != info:
+            raise ModError("Mod source has changed. Refresh the list and try again.")
+
+    def _remove_mod_source(self, info: ModInfo) -> None:
+        self._check_removal_source(info)
+        path = info.path
+        if path.is_dir():
+            # Remove the source from discovery in one rename before cleaning its files.
+            trash = Path(tempfile.mkdtemp(prefix=".removed-", dir=path.parent))
+            try:
+                path.rename(trash / path.name)
+            finally:
+                shutil.rmtree(trash, ignore_errors=True)
+        else:
+            path.unlink()
+
     def start_server(self, save_id: str | None) -> None:
         if self.busy or self.uncertain or self.manager.broken:
             raise ModError("Mod operation unfinished; restart required")
@@ -249,3 +296,9 @@ class ClientModService:
                     self.process.terminate()
             self.executor.shutdown(wait=False, cancel_futures=True)
             self.manager.close()
+            if self.process is None or self.process.poll() is not None:
+                for info in self.pending_removals.values():
+                    try:
+                        self._remove_mod_source(info)
+                    except Exception:
+                        logging.exception("Failed to remove Mod on shutdown: %s", info.path)

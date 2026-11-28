@@ -31,12 +31,19 @@ class ModsMenu(GUI):
         self.icons = {}
         self.rows = []
         self._shade_cache = None
+        self.context_pos = None
+        self.confirm_info = None
         self.toggle_button = Button("", self.toggle)
         self.config_button = Button(transkey("mods.configure"), self.configure)
+        self.delete_button = Button(transkey("mods.delete"), self.request_delete)
+        self.context_delete = Button(transkey("mods.delete"), self.request_delete)
+        self.confirm_button = Button(transkey("mods.confirmDelete"), self.delete_confirmed)
+        self.cancel_button = Button(transkey("mods.cancel"), self.cancel_delete)
         self.buttons = [self.toggle_button,
                         Button(transkey("mods.refresh"), self.refresh),
                         Button(transkey("mods.openFolder"), self.open_folder),
                         self.config_button,
+                        self.delete_button,
                         Button(transkey("gui.done"), self.back)]
 
     def on_open(self):
@@ -46,6 +53,8 @@ class ModsMenu(GUI):
         self.refresh()
 
     def on_close(self):
+        self.context_pos = None
+        self.cancel_delete()
         if self.in_world:
             self.render.client.game_manager.release_game_input()
 
@@ -62,6 +71,9 @@ class ModsMenu(GUI):
         except Exception as error:
             logging.exception("Failed to refresh Mod menu")
             self.error = str(error)
+        self.update_selection()
+
+    def update_selection(self):
         entries = self.entries()
         if self.selected not in {info.path for info in entries}:
             self.selected = entries[0].path if entries else None
@@ -73,6 +85,37 @@ class ModsMenu(GUI):
 
     def selected_info(self):
         return self.service.manager.candidates.get(self.selected)
+
+    def can_delete(self, info):
+        return (info is not None and not info.integrated and not self.in_world
+                and not self.service.busy and info.path not in self.service.pending_removals)
+
+    def request_delete(self):
+        self.context_pos = None
+        info = self.selected_info()
+        if self.can_delete(info):
+            self.confirm_info = info
+            self.confirm_button.pressed = self.cancel_button.pressed = False
+            self.layout()
+
+    def cancel_delete(self):
+        self.confirm_info = None
+
+    def delete_confirmed(self):
+        info = self.confirm_info
+        self.cancel_delete()
+        if not self.can_delete(info):
+            return
+        try:
+            result = self.service.delete_mod(info)
+            self.icons.pop((info.path, info.version, 28 * gui_scale(self.render)), None)
+            self.update_selection()
+            self.error = ""
+            self.message = transkey("mods.result." + result)
+        except Exception as error:
+            logging.exception("Failed to delete Mod: %s", info.path)
+            self.message = ""
+            self.error = str(error)
 
     def config_factory(self):
         info = self.selected_info()
@@ -134,27 +177,52 @@ class ModsMenu(GUI):
         margin = 8 * s
         self.font_size = 8 * s
         self.line_height = 10 * s
-        columns = 5 if width >= 380 * s else 3
+        info = self.selected_info()
+        busy = self.service.busy
+        pending_removals = self.service.pending_removals
+        self.toggle_button.text = transkey("mods.disable" if info and self.service.manager.key_for(info) in self.service.desired
+                                          else "mods.enable")
+        font = self.render.get_font(self.font_size)
+        gap = 4 * s
+        min_button_width = max(64 * s, max(font.size(button.text)[0] for button in self.buttons) + 12 * s)
+        columns = max(1, min(4, (width - 2 * margin + gap) // (min_button_width + gap)))
         rows = (len(self.buttons) + columns - 1) // columns
         footer_height = (20 + rows * 24) * s
         top = 32 * s
         panel_height = max(36 * s, height - top - footer_height)
-        self.list_rect = pygame.Rect(margin, top, max(100 * s, int(width * .35) - margin), panel_height)
+        self.list_rect = pygame.Rect(margin, top, max(124 * s, int(width * .35) - margin), panel_height)
         self.detail_rect = pygame.Rect(self.list_rect.right + 4 * s, top,
                                       width - self.list_rect.right - margin - 4 * s, panel_height)
         self.row_height = 36 * s
-        gap = 4 * s
         button_width = (width - margin * 2 - (columns - 1) * gap) // columns
         for index, button in enumerate(self.buttons):
-            button.set_rect(margin + (index % columns) * (button_width + gap),
-                            height - rows * 24 * s + (index // columns) * 24 * s - 2 * s,
+            row, column = divmod(index, columns)
+            count = min(columns, len(self.buttons) - row * columns)
+            row_width = count * button_width + (count - 1) * gap
+            button.set_rect((width - row_width) // 2 + column * (button_width + gap),
+                            height - rows * 24 * s + row * 24 * s - 2 * s,
                             button_width, 20 * s)
-            button.enabled = not self.service.busy
-        info = self.selected_info()
-        self.toggle_button.enabled = (info is not None and not self.service.busy and not self.in_world)
-        self.toggle_button.text = transkey("mods.disable" if info and self.service.manager.key_for(info) in self.service.desired
-                                          else "mods.enable")
-        self.config_button.enabled = not self.service.busy and self.config_factory() is not None
+            button.enabled = not busy
+        self.toggle_button.enabled = (info is not None and not busy and not self.in_world
+                                      and info.path not in pending_removals)
+        self.config_button.enabled = not busy and self.config_factory() is not None
+        self.delete_button.enabled = self.context_delete.enabled = self.can_delete(info)
+        if self.context_pos is not None:
+            x, y = self.context_pos
+            size = (max(64 * s, font.size(self.context_delete.text)[0] + 12 * s), 20 * s)
+            self.context_delete.set_rect(min(x, width - size[0]), min(y, height - size[1]), *size)
+        if self.confirm_info is not None:
+            question = transkey("mods.deleteQuestion", self.confirm_info.name)
+            dialog_width = min(width - 2 * margin, 260 * s)
+            self.confirm_lines = self.wrap(question, dialog_width - 16 * s)
+            dialog_height = (len(self.confirm_lines) * self.line_height + 48 * s)
+            self.confirm_rect = pygame.Rect((width - dialog_width) // 2, (height - dialog_height) // 2,
+                                            dialog_width, dialog_height)
+            action_width = (dialog_width - 20 * s) // 2
+            y = self.confirm_rect.bottom - 28 * s
+            self.confirm_button.set_rect(self.confirm_rect.x + 8 * s, y, action_width, 20 * s)
+            self.cancel_button.set_rect(self.confirm_button.rect.right + gap, y, action_width, 20 * s)
+            self.confirm_button.enabled = self.can_delete(self.confirm_info)
 
     def status(self, info, text=False) -> str | Text:
         local = {record.ctx.namespace: record.ctx.info for record in self.service.manager.loaded}
@@ -204,12 +272,23 @@ class ModsMenu(GUI):
         color = (255, 170, 130) if self.error else (190, 220, 190)
         if self.error:
             hint = transkey("mods.operationFailed")
-        self.render.render_text(hint, (self.list_rect.x, self.list_rect.bottom + 8), color,
+        self.render.render_text(hint, (self.list_rect.x, self.list_rect.bottom + 5 * s), color,
                                 self.font_size, clip_rect=pygame.Rect(
                                     self.list_rect.x, self.list_rect.bottom + 6,
                                     self.render.SCREEN_WIDTH - self.list_rect.x * 2, 28))
         for button in self.buttons:
             button.draw(self.render)
+        if self.context_pos is not None:
+            self.context_delete.draw(self.render)
+        if self.confirm_info is not None:
+            self.render.draw_rect((140, 140, 140), self.confirm_rect)
+            self.render.draw_rect((24, 24, 24), self.confirm_rect.inflate(-2 * s, -2 * s))
+            for index, line in enumerate(self.confirm_lines):
+                self.render.render_text(line, (self.confirm_rect.x + 8 * s,
+                                                self.confirm_rect.y + 8 * s + index * self.line_height),
+                                        (255, 255, 255), self.font_size, shadow=True)
+            self.confirm_button.draw(self.render)
+            self.cancel_button.draw(self.render)
 
     def draw_panel(self, rect):
         draw_list_edges(self.render, rect)
@@ -252,7 +331,8 @@ class ModsMenu(GUI):
                 text_clip = pygame.Rect(x, rect.y + 3, max(1, rect.right - x - 6), rect.height - 6)
                 self.render.render_text(info.name, (x, rect.y + 3 * s), (255, 255, 255), self.font_size,
                                         shadow=True, shadow_strength=0.25, clip_rect=text_clip)
-                self.render.render_text(info.version, (x, rect.y + 13 * s), (180, 180, 180), self.font_size,
+                version = info.version + (" " + transkey("mods.integrated") if info.integrated else "")
+                self.render.render_text(version, (x, rect.y + 13 * s), (180, 180, 180), self.font_size,
                                         shadow=True, shadow_strength=0.25, clip_rect=text_clip)
                 self.render.render_text(self.status(info, True), (x, rect.y + 23 * s), font_size=self.font_size,
                                         shadow=True, shadow_strength=0.25, clip_rect=text_clip)
@@ -339,20 +419,42 @@ class ModsMenu(GUI):
     def handle_events(self, events):
         self.layout()
         for event in events[:]:
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if self.confirm_info is not None:
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    self.cancel_delete()
+                else:
+                    self.confirm_button.handle_event(event)
+                    self.cancel_button.handle_event(event)
+            elif self.context_pos is not None and (
+                event.type == pygame.MOUSEMOTION
+                or (event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
+                    and event.button == 1 and self.context_delete.contains(event.pos))
+            ):
+                self.context_delete.handle_event(event)
+            elif self.context_pos is not None and event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                self.context_pos = None
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                 self.back()
             elif event.type == pygame.MOUSEWHEEL:
+                self.context_pos = None
                 if self.list_rect.collidepoint(pygame.mouse.get_pos()):
                     self.list_scroll -= event.y * 12 * gui_scale(self.render)
                 else:
                     self.detail_scroll -= event.y * 12 * gui_scale(self.render)
-            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button in (1, 3):
+                self.context_pos = None
+                self.context_delete.pressed = False
                 if self.list_rect.collidepoint(event.pos):
                     for rect, path in self.rows:
                         if rect.collidepoint(event.pos):
                             self.selected, self.detail_scroll = path, 0
-                for button in self.buttons:
-                    button.handle_event(event)
+                            if event.button == 3:
+                                self.context_pos = event.pos
+                            break
+                self.layout()
+                if event.button == 1:
+                    for button in self.buttons:
+                        button.handle_event(event)
             elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
                 for button in self.buttons:
                     button.handle_event(event)

@@ -118,8 +118,8 @@ class GameManager:
 
         if player is None:
             return
-        self.sync_player_camera()
         player.move_update()
+        self.sync_player_camera()
         player.game_mode.get_choosing_block()
         self.client.particle_manager.update()
         self.client.client_world.tick_fluid_sounds()
@@ -203,9 +203,10 @@ class GameManager:
         player = self.client.client_player
         if player is None:
             return
+        player_x, player_y = player.get_movement_position()
         # 视觉模型中心 Y = 玩家脚底 + 视觉高度的一半
         visual_mid_y = (
-            player.y + player.skeleton.size * player.skeleton.AUTHORED_HEIGHT_BLOCKS / 2
+            player_y + player.skeleton.size * player.skeleton.AUTHORED_HEIGHT_BLOCKS / 2
         )
         render = self.client.render
         get_bow_progress = getattr(player.game_mode, "get_bow_draw_progress", None)
@@ -214,7 +215,7 @@ class GameManager:
             if callable(get_bow_progress)
             else 0.0
         )
-        anchor_x = player.x + player.width / 2 - 0.5
+        anchor_x = player_x + player.width / 2 - 0.5
         anchor_y = visual_mid_y + 0.5
         target_x, target_y = render.camera.get_follow_target(
             anchor_x,

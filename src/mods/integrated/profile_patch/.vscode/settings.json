@@ -1,0 +1,11 @@
+{
+  "python.analysis.extraPaths": [
+    "C:\\Users\\21004\\IPcatcher\\PyCraft2D",
+    "C:\\Users\\21004\\IPcatcher\\PyCraft2D\\mods\\profile_patch"
+  ],
+  "python.autoComplete.extraPaths": [
+    "C:\\Users\\21004\\IPcatcher\\PyCraft2D"
+  ],
+  "python.terminal.executeInFileDir": false,
+  "python.defaultInterpreterPath": "C:\\Users\\21004\\IPcatcher\\PyCraft2D\\.venv\\Scripts\\python.exe"
+}

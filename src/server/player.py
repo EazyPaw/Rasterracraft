@@ -15,7 +15,13 @@ from src.server.experience import (
     experience_to_next_level,
     total_experience_for_level,
 )
-from src.server.inventory import Inventory, serialize_inventory, stack_to_payload
+from src.server.inventory import (
+    Inventory,
+    click_inventory_slot,
+    place_into_inventory_slot,
+    serialize_inventory,
+    stack_to_payload,
+)
 from src.server.item_class import EmptyItemStack, ItemStack
 from src.server.location import Location, decide_x_or_loc
 from src.server.material_class import Food, create_block_for_placement
@@ -271,8 +277,11 @@ class Player(Entity):
             "active_effects": self.status_effects_payload(),
         }
 
-    def sync_inventory(self) -> None:
-        self.world.server.send_client_socket(self, self.inventory_packet(), "Forward")
+    def sync_inventory(self, *, click_sequence: int | None = None) -> None:
+        packet = self.inventory_packet()
+        if click_sequence is not None:
+            packet["click_sequence"] = click_sequence
+        self.world.server.send_client_socket(self, packet, "Forward")
 
     def effect_packet(self) -> dict:
         self.refresh_attribute_modifiers()
@@ -1790,19 +1799,29 @@ class Player(Entity):
     def _container_set(container, slot, stack: ItemStack) -> None:
         container[slot if isinstance(container, dict) else int(slot)] = stack
 
-    def container_click(self, container_id: str, slot, button: int) -> None:
+    def container_click(
+        self, container_id: str, slot, button: int, *, click_sequence: int | None = None
+    ) -> None:
         container = self.get_inventory_container(container_id)
         if isinstance(container, Inventory) or container is self.equipment:
             self._click_container(container, slot, int(button))
             if container is self.equipment:
                 self._equipment_attribute_signature = None
-        self.sync_inventory()
+        if click_sequence is None:
+            self.sync_inventory()
+        else:
+            self.sync_inventory(click_sequence=click_sequence)
 
-    def container_drag(self, container_id: str, slots, button: int) -> None:
+    def container_drag(
+        self, container_id: str, slots, button: int, *, click_sequence: int | None = None
+    ) -> None:
         container = self.get_inventory_container(container_id)
         if isinstance(container, Inventory):
             self._drag_container(container, slots, int(button))
-        self.sync_inventory()
+        if click_sequence is None:
+            self.sync_inventory()
+        else:
+            self.sync_inventory(click_sequence=click_sequence)
 
     def container_swap(
         self,
@@ -2026,24 +2045,7 @@ class Player(Entity):
             return
         target = container[slot]
         cursor = self.cursor_stack
-        if cursor.is_empty():
-            if target.is_empty():
-                return
-            if button == 1:
-                taken = target.amount
-                self.cursor_stack = target
-                container[slot] = EmptyItemStack()
-            else:
-                take = (target.amount + 1) // 2
-                taken = take
-                self.cursor_stack = ItemStack(target.material, take, target.nbt)
-                target.amount -= take
-                if target.amount <= 0:
-                    container[slot] = EmptyItemStack()
-            self._container_taken(container, slot, taken)
-            self._container_changed(container)
-            return
-        if not self._container_can_place(container, slot, cursor):
+        if not cursor.is_empty() and not self._container_can_place(container, slot, cursor):
             if not target.is_empty() and target.is_stackable_with(
                 cursor, require_full_fit=False
             ):
@@ -2059,27 +2061,11 @@ class Player(Entity):
                     self._container_taken(container, slot, amount)
                     self._container_changed(container)
             return
-        if target.is_empty():
-            amount = cursor.amount if button == 1 else 1
-            limit = getattr(container, "slot_limit", lambda _slot, stack: stack.max_stack_size)(slot, cursor)
-            amount = min(amount, limit)
-            container[slot] = ItemStack(cursor.material, amount, cursor.nbt)
-            cursor.amount -= amount
-        elif target.material == cursor.material and target.nbt == cursor.nbt:
-            amount = min(
-                cursor.amount if button == 1 else 1,
-                getattr(container, "slot_limit", lambda _slot, stack: stack.max_stack_size)(slot, target) - target.amount,
-            )
-            target.amount += max(0, amount)
-            cursor.amount -= max(0, amount)
-        else:
-            if cursor.amount > getattr(container, "slot_limit", lambda _slot, stack: stack.max_stack_size)(slot, cursor):
-                return
-            container[slot], self.cursor_stack = cursor, target
-            self._container_changed(container)
+        result = click_inventory_slot(container, slot, cursor, button)
+        if result is None:
             return
-        if cursor.amount <= 0:
-            self.cursor_stack = EmptyItemStack()
+        self.cursor_stack, taken = result
+        self._container_taken(container, slot, taken)
         self._container_changed(container)
 
     def inventory_click(self, slot: int, button: int) -> None:
@@ -2171,6 +2157,10 @@ class Player(Entity):
         self.sync_inventory()
 
     def _drag_container(self, container, slots, button: int) -> None:
+        if container is self.inventory:
+            if isinstance(slots, list):
+                self.cursor_stack = container.distribute_cursor(slots, self.cursor_stack, button)
+            return
         valid = []
         for slot in slots if isinstance(slots, list) else []:
             try:
@@ -2192,31 +2182,10 @@ class Player(Entity):
                     self._place_into_container(container, slot, 1)
 
     def _place_into_container(self, container, slot: int, amount: int) -> None:
-        if not self._container_can_place(container, slot, self.cursor_stack):
-            return
-        target = container[slot]
-        limit = container.slot_limit(slot, self.cursor_stack)
-        if target.is_empty():
-            moved = min(
-                amount, self.cursor_stack.amount, limit
-            )
-            container[slot] = ItemStack(
-                self.cursor_stack.material, moved, self.cursor_stack.nbt
-            )
-        elif (
-            target.material == self.cursor_stack.material
-            and target.nbt == self.cursor_stack.nbt
-        ):
-            moved = min(
-                amount, self.cursor_stack.amount, limit - target.amount
-            )
-            target.amount += max(0, moved)
-        else:
-            return
-        self.cursor_stack.amount -= max(0, moved)
-        if self.cursor_stack.amount <= 0:
-            self.cursor_stack = EmptyItemStack()
-        self._container_changed(container)
+        remaining = place_into_inventory_slot(container, slot, self.cursor_stack, amount)
+        if remaining is not None:
+            self.cursor_stack = remaining
+            self._container_changed(container)
 
     def drop_container(
         self,
@@ -2225,27 +2194,30 @@ class Player(Entity):
         *,
         cursor: bool = False,
         amount: int | None = None,
+        click_sequence: int | None = None,
     ) -> None:
+        self._drop_container_item(container_id, slot, cursor=cursor, amount=amount)
+        if click_sequence is None:
+            self.sync_inventory()
+        else:
+            self.sync_inventory(click_sequence=click_sequence)
+
+    def _drop_container_item(self, container_id, slot, *, cursor, amount) -> None:
         container = None if cursor else self.get_inventory_container(container_id)
         if not cursor and not isinstance(container, Inventory):
-            self.sync_inventory()
             return
         if cursor:
             stack = self.cursor_stack
         elif self._container_slot_valid(container, slot):
             if not self._container_can_take(container, slot):
                 self._container_changed(container)
-                self.sync_inventory()
                 return
             stack = self._container_get(container, slot)
         else:
-            self.sync_inventory()
             return
         if stack.is_empty():
-            self.sync_inventory()
             return
         if amount is not None and int(amount) <= 0:
-            self.sync_inventory()
             return
         amount = (
             stack.amount if amount is None else max(1, min(int(amount), stack.amount))
@@ -2261,7 +2233,6 @@ class Player(Entity):
             self._container_taken(container, slot, amount)
             self._container_changed(container)
         self.drop_item_stack(dropped, pickup_delay=40)
-        self.sync_inventory()
 
     def drop_inventory(
         self, cursor: bool = True, slot: int | None = None, amount: int | None = None

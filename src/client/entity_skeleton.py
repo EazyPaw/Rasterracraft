@@ -400,37 +400,29 @@ class EntitySkeleton(ABC):
     def _update_interpolation(self):
         """自适应插值：根据实际 tick 间隔平滑位置，减少高速运动时的错位感。"""
         now = time.perf_counter()
-
-        if self.entity.x != self._target_x or self.entity.y != self._target_y:
-            # 用实际时间间隔自适应插值时长，避免固定时长与实际 tick 不一致
-            elapsed_since_last = now - self._tick_start
-            if elapsed_since_last > 0.001:
-                self._tick_duration = elapsed_since_last
-            self._tick_duration = min(max(self._tick_duration, 0.016), 0.2)
-
-            # Start from the displayed position so early packets cannot jump.
-            self._prev_x = self._render_x
-            self._prev_y = self._render_y
-            self._target_x = self.entity.x
-            self._target_y = self.entity.y
-            self._tick_start = now
-
         elapsed = now - self._tick_start
         progress = min(max(elapsed / self._tick_duration, 0.0), 1.0)
-        # Constant-speed interpolation; easing every packet makes walking pulse.
-        smooth_progress = progress
-        self._render_x = (
-            self._prev_x + (self._target_x - self._prev_x) * smooth_progress
-        )
-        self._render_y = (
-            self._prev_y + (self._target_y - self._prev_y) * smooth_progress
-        )
+        self._render_x = self._prev_x + (self._target_x - self._prev_x) * progress
+        self._render_y = self._prev_y + (self._target_y - self._prev_y) * progress
+
+        x, y = self.entity.x, self.entity.y
+        if x != self._target_x or y != self._target_y:
+            if elapsed > 0.001:
+                self._tick_duration = min(max(elapsed, 0.016), 0.2)
+            # Start at the current point on the previous segment. Reusing the
+            # last displayed frame would repeat a position at every packet.
+            self._prev_x = self._render_x
+            self._prev_y = self._render_y
+            self._target_x = x
+            self._target_y = y
+            self._tick_start = now
+
         revision = getattr(self.entity, "teleport_revision", 0)
         if (revision != getattr(self, "_render_teleport_revision", revision)
-                or abs(self.entity.x - self._render_x) > 8
-                or abs(self.entity.y - self._render_y) > 8):
-            self._prev_x = self._target_x = self._render_x = self.entity.x
-            self._prev_y = self._target_y = self._render_y = self.entity.y
+                or abs(x - self._render_x) > 8
+                or abs(y - self._render_y) > 8):
+            self._prev_x = self._target_x = self._render_x = x
+            self._prev_y = self._target_y = self._render_y = y
         self._render_teleport_revision = revision
 
     def conv_size(self):
@@ -1354,8 +1346,14 @@ class PlayerSkeleton(EntitySkeleton):
         self._last_update_time = now
         self._animation_age = getattr(self, "_animation_age", 0.0) + dt * 20.0
 
-        x = self.entity.x if self._pinned else self._render_x
-        y = self.entity.y if self._pinned else self._render_y
+        if self._pinned:
+            # Use the same interpolated anchor as the world view, without
+            # counting mouse lead or transient prediction replay as steps.
+            camera = self.client.render.camera
+            x = camera.x - camera.lead_x + 0.5 - self.entity.width / 2
+            y = camera.y - camera.lead_y - 0.5 - self._visual_center[1]
+        else:
+            x, y = self._render_x, self._render_y
         dx = x - self._last_x
         dy = y - self._last_y
         self._last_x = x

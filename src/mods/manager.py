@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from .effects import (ClientModContext, Effect, ModContext, ServerModContext,
                       barrier, current_context, clear_empty_patch_slots)
-from .manifest import ModInfo, safe_member
+from .manifest import INTEGRATED_MODS_PATH, ModInfo, mod_paths, safe_member
 from .importer import mod_sources, register_source
 from .types import ConfigMenuFactory, LifecycleModule, ModSide, NetworkMod
 
@@ -144,6 +144,7 @@ class ModManager:
         self.root = Path(root).resolve()
         self.side, self.app = side, app
         self.directory = self.root / "mods"
+        self.integrated_directory = self.root / INTEGRATED_MODS_PATH
         self.catalog: dict[str, ModInfo] = {}
         # Browsing and selection identify sources independently of runtime namespaces.
         self.candidates: dict[Path, ModInfo] = {}
@@ -160,26 +161,31 @@ class ModManager:
             raise ModError("Mods can only be scanned at the main menu")
         catalog, candidates, diagnostics = {}, {}, []
         self.log(logging.INFO, "scanning: directory=%s", self.directory)
-        try:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            paths = sorted(self.directory.iterdir(), key=lambda p: (p.name.casefold(), p.name))
-        except OSError as error:
-            self.log(logging.ERROR, "scan failed: directory=%s", self.directory, exc_info=True)
-            self.catalog, self.diagnostics = {}, [f"mods/: {error}"]
-            self.candidates = {}
-            return self.diagnostics
-        for path in paths:
-            if not ((path.is_dir() and (path / "mod.json").is_file())
-                    or (path.is_file() and path.suffix.lower() == ".zip")):
-                continue
+        source_keys = set()
+        for directory, integrated in ((self.integrated_directory, True), (self.directory, False)):
             try:
-                info = ModInfo.read(path)
-                candidates[info.path] = info
-                self.log(logging.DEBUG, "discovered: mod=%s version=%s priority=%s source=%s",
-                         info.namespace, info.version, info.priority, info.path)
-            except Exception as error:
-                self.log(logging.WARNING, "candidate rejected: source=%s reason=%s: %s", path, type(error).__name__, error)
-                diagnostics.append(f"{path.name}: {type(error).__name__}: {error}")
+                if not integrated:
+                    directory.mkdir(parents=True, exist_ok=True)
+                paths = mod_paths(directory)
+            except OSError as error:
+                self.log(logging.ERROR, "scan failed: directory=%s", directory, exc_info=True)
+                diagnostics.append(f"{directory}: {error}")
+                continue
+            for path in paths:
+                try:
+                    info = ModInfo.read(path, integrated=integrated)
+                    if info.path in candidates:
+                        continue
+                    if info.source_key in source_keys:
+                        raise ModError(f"Duplicate source identity: {info.source_key}")
+                    source_keys.add(info.source_key)
+                    candidates[info.path] = info
+                    self.log(logging.DEBUG, "discovered: mod=%s version=%s priority=%s source=%s",
+                             info.namespace, info.version, info.priority, info.path)
+                except Exception as error:
+                    self.log(logging.WARNING, "candidate rejected: source=%s reason=%s: %s",
+                             path, type(error).__name__, error)
+                    diagnostics.append(f"{path.name}: {type(error).__name__}: {error}")
         groups = {}
         for info in candidates.values():
             groups.setdefault(info.namespace, []).append(info)

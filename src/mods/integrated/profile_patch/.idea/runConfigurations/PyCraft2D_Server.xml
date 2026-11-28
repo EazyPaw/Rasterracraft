@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8'?>
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="PyCraft2D_Server" type="PythonConfigurationType" factoryName="Python">
+    <module name="profile_patch" />
+    <option name="SCRIPT_NAME" value="C:\Users\21004\IPcatcher\PyCraft2D\start_server.py" />
+    <option name="WORKING_DIRECTORY" value="C:\Users\21004\IPcatcher\PyCraft2D" />
+    <option name="SDK_HOME" value="C:\Users\21004\IPcatcher\PyCraft2D\.venv\Scripts\python.exe" />
+    <option name="IS_MODULE_SDK" value="false" />
+    <option name="ADD_CONTENT_ROOTS" value="true" />
+    <option name="ADD_SOURCE_ROOTS" value="true" />
+    <envs>
+      <env name="PYTHONPATH" value="C:\Users\21004\IPcatcher\PyCraft2D" />
+    </envs>
+    <method v="2" />
+  </configuration>
+</component>

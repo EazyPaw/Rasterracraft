@@ -57,6 +57,7 @@ class Client:
         self._shutdown_lock = threading.Lock()
         self._shutdown_started = False
         self.version = VERSION_LABEL
+        self.trace_movement = "--trace-movement" in sys.argv
 
         self.language = "en_us" # en_us zh_cn
         self.fore_place_switch_mode = "hold"
@@ -317,7 +318,10 @@ class Client:
             return False
 
     def start(self):
-        self.render.start()
+        if "--profile-frames" in sys.argv:
+            self.render.start(profile_frames=True)
+        else:
+            self.render.start()
 
     def start_game(self, save_id: str | None = None):
         if self.game_started:

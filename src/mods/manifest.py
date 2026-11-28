@@ -15,6 +15,18 @@ from .types import EntrySide, ModSide, RenderBackend, SideRequirement, VersionRe
 
 
 SIDE_REQUIREMENTS: tuple[SideRequirement, ...] = ("unsupported", "optional", "required")
+INTEGRATED_MODS_PATH = Path("src/mods/integrated")
+
+
+def mod_paths(directory: Path) -> list[Path]:
+    if not directory.exists():
+        return []
+    return sorted(
+        (path for path in directory.iterdir()
+         if (path.is_dir() and (path / "mod.json").is_file())
+         or (path.is_file() and path.suffix.lower() == ".zip")),
+        key=lambda path: (path.name.casefold(), path.name),
+    )
 
 
 def _version(value: str) -> tuple[int, ...]:
@@ -82,6 +94,7 @@ class ModInfo:
     dependencies: tuple[str, ...]
     compatible: bool
     render_backend: RenderBackend = "software"
+    integrated: bool = False
 
     def supports(self, side: ModSide) -> bool:
         return getattr(self, side) != "unsupported"
@@ -95,7 +108,7 @@ class ModInfo:
         return self.namespace + "@" + self.path.name
 
     @classmethod
-    def read(cls, path: Path) -> Self:
+    def read(cls, path: Path, *, integrated: bool = False) -> Self:
         prefix = ""
         if path.is_dir():
             raw = (path / "mod.json").read_text(encoding="utf-8-sig")
@@ -169,7 +182,7 @@ class ModInfo:
         return cls(path.resolve(), prefix, namespace, data["name"], tuple(authors),
                    data["version"], data["description"], versions, data["hot_load"],
                    data["hot_unload"], data["server"], data["client"],
-                   data["priority"], entries, tuple(dependencies), compatible, backend)
+                   data["priority"], entries, tuple(dependencies), compatible, backend, integrated)
 
     def read_file(self, name: str) -> bytes:
         if self.path.is_dir():

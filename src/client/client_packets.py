@@ -66,6 +66,12 @@ def _set_equipment(player, payload) -> None:
             player.equipment[slot] = payload_to_stack(payload[slot])
 
 
+def _stop_local_item_use(player) -> None:
+    stop = getattr(getattr(player, "game_mode", None), "stop_item_use", None)
+    if callable(stop):
+        stop(notify_server=False)
+
+
 def _apply_local_attribute_snapshot(player, payload) -> None:
     # Snapshot application removes and re-adds modifiers. Preserve absorption
     # across that transient max_absorption=0 state, then clamp once atomically.
@@ -143,8 +149,11 @@ def _handle_chunk(packet: dict, client: "Client") -> None:
 
 @CLIENT_PACKET_DISPATCHER.handler("PlayerMovementState")
 def _handle_player_movement_state(packet: dict, client: "Client") -> None:
-    if client.client_player is not None:
-        client.client_player.reconcile_movement(packet)
+    player = client.client_player
+    if player is not None:
+        # Replay and local prediction both mutate the same player physics state.
+        with player._movement_lock:
+            player.reconcile_movement(packet)
 
 
 @CLIENT_PACKET_DISPATCHER.handler("Teleport")
@@ -157,7 +166,7 @@ def _handle_teleport(packet: dict, client: "Client") -> None:
     client.client_player.x = packet["x"]
     client.client_player.y = packet["y"]
     logging.debug(f'Received server teleport to {packet["x"]}, {packet["y"]}')
-    client.client_player.blocking = bool(packet.get("blocking", False))
+    _stop_local_item_use(client.client_player)
     apply_bow_state = getattr(
         client.client_player.game_mode, "apply_server_bow_state", None
     )
@@ -203,7 +212,9 @@ def _handle_teleport(packet: dict, client: "Client") -> None:
         if "cursor" in packet:
             cursor = payload_to_stack(packet["cursor"])
             _set_inventory_cursor(client, cursor)
-        if "selected_slot" in packet:
+        if "selected_slot" in packet and not getattr(
+            client.client_player, "selected_hotbar_locally", False
+        ):
             try:
                 client.client_player.selected_slot = max(
                     0, min(8, int(packet["selected_slot"]))
@@ -458,7 +469,14 @@ def _handle_sound_effect(packet: dict, client: "Client") -> None:
 def _handle_inventory_update(packet: dict, client: "Client") -> None:
     player = client.client_player
     if player is not None:
-        restore_inventory(player.inventory, packet.get("inventory", []))
+        inventory = packet.get("inventory", [])
+        cursor = payload_to_stack(packet.get("cursor", {}))
+        apply_inventory = getattr(player, "apply_inventory_update", None)
+        if callable(apply_inventory):
+            apply_inventory(inventory, cursor, packet.get("click_sequence"))
+        else:
+            restore_inventory(player.inventory, inventory)
+            _set_inventory_cursor(client, cursor)
         _set_equipment(player, packet.get("equipment"))
         _set_crafting_grid(client, packet.get("crafting", []))
         for key in (
@@ -469,7 +487,10 @@ def _handle_inventory_update(packet: dict, client: "Client") -> None:
         ):
             if key in packet:
                 setattr(player, key, packet[key])
-        player.blocking = bool(packet.get("blocking", False))
+        if getattr(player, "blocking", False):
+            held = player.inventory[player.selected_slot]
+            if held.is_empty() or getattr(held.material, "tool_type", None) != "sword":
+                _stop_local_item_use(player)
         apply_bow_state = getattr(player.game_mode, "apply_server_bow_state", None)
         using_bow = bool(packet.get("using_bow", False))
         bow_draw_ticks = max(0, int(packet.get("bow_draw_ticks", 0)))
@@ -478,14 +499,11 @@ def _handle_inventory_update(packet: dict, client: "Client") -> None:
         else:
             player.using_bow = using_bow
             player.bow_draw_ticks = bow_draw_ticks
-        try:
-            player.selected_slot = max(
-                0, min(8, int(packet.get("selected_slot", 0)))
-            )
-        except (TypeError, ValueError):
-            player.selected_slot = 0
-        cursor = payload_to_stack(packet.get("cursor", {}))
-        _set_inventory_cursor(client, cursor)
+        if "selected_slot" in packet and not getattr(player, "selected_hotbar_locally", False):
+            try:
+                player.selected_slot = max(0, min(8, int(packet["selected_slot"])))
+            except (TypeError, ValueError):
+                player.selected_slot = 0
         if "attributes" in packet:
             _apply_local_attribute_snapshot(player, packet["attributes"])
         _apply_effect_snapshot(player, packet.get("active_effects", []))
@@ -646,6 +664,7 @@ def _handle_player_hurt(packet: dict, client: "Client") -> None:
         player.motion.x = float(motion.get("x", player.motion.x))
         player.motion.y = float(motion.get("y", player.motion.y))
         if player.health <= 0:
+            _stop_local_item_use(player)
             client.show_death_screen(
                 packet.get("death_message"),
                 score=int(packet.get("score", getattr(player, "score", 0))),
@@ -751,6 +770,7 @@ def _apply_sleep_state(packet, client):
     chat = getattr(client, "chat_gui", None)
     if player.sleeping:
         if not was_sleeping:
+            _stop_local_item_use(player)
             player._sleep_started_at = time.perf_counter()
             if chat is not None:
                 chat.open_chat()
@@ -811,6 +831,7 @@ def _handle_gamemode_update(packet: dict, client: "Client") -> None:
     if client.client_player is None:
         return
     gamemode_type = get_gamemode_by_id(packet["new_mode"])
+    _stop_local_item_use(client.client_player)
     client.client_player.game_mode = gamemode_type(client.client_player)
 
     client._install_game_controls()

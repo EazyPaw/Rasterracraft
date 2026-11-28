@@ -1,6 +1,8 @@
 # Commented and arranged by ChatGPT
+import logging
 import math
 import uuid
+from threading import Lock
 from typing import TYPE_CHECKING
 
 import pygame
@@ -15,7 +17,7 @@ from src.client.game_mode import (
 from src.server.damange_type import GENERIC, DamageType
 from src.server.entity import Entity
 from src.server.experience import experience_to_next_level
-from src.server.inventory import Inventory
+from src.server.inventory import Inventory, click_inventory_slot, payload_to_stack, restore_inventory
 from src.server.item_class import EmptyItemStack
 
 if TYPE_CHECKING:
@@ -39,6 +41,7 @@ class ClientPlayer(Entity):
         self.width = 0.6
         self.height = 1.8
         self.jump_height = 0.42
+        self._movement_lock = Lock()
         self._movement_sequence = 0
         self._pending_movement = []
         self._input_axis = 0
@@ -66,6 +69,11 @@ class ClientPlayer(Entity):
         self.choosing_entity = None
         self.flyable = False
         self.inventory = Inventory(36)
+        self.inventory_cursor = EmptyItemStack()
+        self._inventory_lock = Lock()
+        self._inventory_click_sequence = 0
+        self._pending_inventory_clicks: dict[int, int] = {}
+        self._pending_cursor_click = 0
         self.equipment = {
             slot: EmptyItemStack()
             for slot in ("offhand", "head", "chest", "legs", "feet")
@@ -74,6 +82,7 @@ class ClientPlayer(Entity):
         self.skeleton.x = self.client.render.SCREEN_WIDTH / 2
         self.skeleton.y = self.client.render.SCREEN_HEIGHT / 2
         self.selected_slot = 0
+        self.selected_hotbar_locally = False
         try:
             game_mode_type = get_gamemode_by_id(str(game_mode).lower())
         except ValueError:
@@ -175,6 +184,8 @@ class ClientPlayer(Entity):
         *,
         target: str = "inventory",
     ) -> None:
+        from src.client.client_packets import _set_inventory_cursor
+
         packet = {
             "__class__": "CreativeSetSlot",
             "target": str(target),
@@ -182,7 +193,103 @@ class ClientPlayer(Entity):
         }
         if slot is not None:
             packet["slot"] = int(slot)
+        item = payload_to_stack(packet["item"])
+        with self._inventory_lock:
+            if target == "cursor":
+                _set_inventory_cursor(self.client, item)
+                packet["click_sequence"] = self._record_inventory_prediction(cursor=True)
+            elif slot is not None and 0 <= slot < len(self.inventory):
+                self.inventory[slot] = item
+                packet["click_sequence"] = self._record_inventory_prediction((slot,))
         self.client.sent_packet(packet)
+
+    def _record_inventory_prediction(self, slots=(), *, cursor: bool = False) -> int:
+        self._inventory_click_sequence += 1
+        sequence = self._inventory_click_sequence
+        for slot in slots:
+            self._pending_inventory_clicks[slot] = sequence
+        if cursor:
+            self._pending_cursor_click = sequence
+        return sequence
+
+    def click_inventory_item(self, slot: int, button: int) -> None:
+        from src.client.client_packets import _set_inventory_cursor
+
+        with self._inventory_lock:
+            result = click_inventory_slot(
+                self.inventory, slot, self.inventory_cursor, button
+            )
+            if result is not None:
+                _set_inventory_cursor(self.client, result[0])
+            sequence = self._record_inventory_prediction((slot,), cursor=True)
+        self.client.sent_packet({
+            "__class__": "ContainerClick",
+            "container": "inventory",
+            "slot": slot,
+            "button": button,
+            "click_sequence": sequence,
+        })
+
+    def drop_inventory_item(self, slot: int | None, *, single: bool) -> None:
+        from src.client.client_packets import _set_inventory_cursor
+
+        with self._inventory_lock:
+            stack = self.inventory_cursor if slot is None else self.inventory[slot]
+            if stack.is_empty():
+                return
+            remaining = (
+                Inventory.copy_stack(stack, stack.amount - 1)
+                if single and stack.amount > 1 else EmptyItemStack()
+            )
+            if slot is None:
+                _set_inventory_cursor(self.client, remaining)
+                sequence = self._record_inventory_prediction(cursor=True)
+            else:
+                self.inventory[slot] = remaining
+                sequence = self._record_inventory_prediction((slot,))
+        self.client.sent_packet({
+            "__class__": "ContainerDrop",
+            "container": "inventory",
+            "slot": slot,
+            "cursor": slot is None,
+            "amount": 1 if single else None,
+            "click_sequence": sequence,
+        })
+
+    def drag_inventory_items(self, slots: list[int], button: int) -> None:
+        from src.client.client_packets import _set_inventory_cursor
+
+        with self._inventory_lock:
+            cursor = self.inventory.distribute_cursor(slots, self.inventory_cursor, button)
+            _set_inventory_cursor(self.client, cursor)
+            sequence = self._record_inventory_prediction(slots, cursor=True)
+        self.client.sent_packet({
+            "__class__": "ContainerDrag",
+            "container": "inventory",
+            "slots": slots,
+            "button": button,
+            "click_sequence": sequence,
+        })
+
+    def apply_inventory_update(self, payload, cursor, click_sequence) -> None:
+        from src.client.client_packets import _set_inventory_cursor
+
+        with self._inventory_lock:
+            # Generic inventory snapshots also arrive while clicks are in flight.
+            # Only a click response can release the predicted slot and cursor.
+            if type(click_sequence) is int:
+                self._pending_inventory_clicks = {
+                    slot: sequence
+                    for slot, sequence in self._pending_inventory_clicks.items()
+                    if sequence > click_sequence
+                }
+                if self._pending_cursor_click <= click_sequence:
+                    self._pending_cursor_click = 0
+            restore_inventory(
+                self.inventory, payload, skip_slots=self._pending_inventory_clicks
+            )
+            if not self._pending_cursor_click:
+                _set_inventory_cursor(self.client, cursor)
 
     def set_creative_cursor(
         self, item_id: str = "air", amount: int = 64, nbt=None
@@ -201,26 +308,38 @@ class ClientPlayer(Entity):
         self.client.sent_packet({"__class__": "CreativeClearInventory"})
 
     def move_update(self):
-        self.update_mouse_look()
         self.world.expire_block_predictions()
-        if self.dead or self.sleeping or not self.client.can_simulate_player(self):
+        with self._movement_lock:
+            self.update_mouse_look()
+            predicted = self._predict_movement()
+        if predicted:
+            self._update_survival_state()
+            self.client.sent_packet(self, "PlayerMove")
+
+    def get_movement_position(self) -> tuple[float, float]:
+        with self._movement_lock:
+            return self.x, self.y
+
+    def _predict_movement(self) -> bool:
+        can_simulate = not (self.dead or self.sleeping) and self.client.can_simulate_player(self)
+        if not can_simulate:
             self._input_axis = 0
             self._input_descending = False
             self._turn_tap_axis = 0
             self._mouse_turn_requested = False
             self.jumping = False
         if self.dead:
-            return
+            return False
         if self.sleeping:
             self.motion.x = 0
             self.motion.y = 0
             self.sneaking = False
             self.sprinting = False
-            return
-        if not self.client.can_simulate_player(self):
+            return False
+        if not can_simulate:
             self.motion.x = 0
             self.motion.y = 0
-            return
+            return False
         blocked = self.client.game_manager.gameplay_input_blocked()
         keys = pygame.key.get_pressed()
         buttons = pygame.mouse.get_pressed()
@@ -240,17 +359,19 @@ class ClientPlayer(Entity):
         self._input_descending = False
         self._movement_sequence += 1
         self._movement_controls = controls
-        self.apply_movement_input(controls)
+        predicted_controls = {**controls, "blocking": bool(self.blocking)}
+        self.apply_movement_input(predicted_controls)
         super().move_update()
-        self._update_survival_state()
-        self._pending_movement.append((self._movement_sequence, controls.copy()))
+        self._pending_movement.append((self._movement_sequence, predicted_controls))
         self._pending_movement = self._pending_movement[-100:]
-        self.client.sent_packet(self, "PlayerMove")
+        return True
 
     def reconcile_movement(self, packet):
+        """Restore the server result, then predict only inputs it has not acknowledged."""
         if getattr(self, "sleeping", False):
             return
-        """Restore the server result, then predict only inputs it has not acknowledged."""
+        previous_x, previous_y = self.x, self.y
+        sequence = int(packet["sequence"])
         self.x, self.y = float(packet["x"]), float(packet["y"])
         self.motion.x, self.motion.y = float(packet["motion"]["x"]), float(packet["motion"]["y"])
         self.on_ground = bool(packet["on_ground"])
@@ -259,12 +380,24 @@ class ClientPlayer(Entity):
         for name in ("body_facing", "front_view", "turn_target", "turn_ticks"):
             if name in packet:
                 setattr(self, name, packet[name])
-        self._pending_movement = [(seq, controls) for seq, controls in self._pending_movement
-                                  if seq > int(packet["sequence"])]
+        self._pending_movement = [
+            (seq, controls) for seq, controls in self._pending_movement
+            if seq > sequence
+        ]
         for _seq, controls in self._pending_movement:
             self.flying = bool(controls["flying"])
             self.apply_movement_input(controls)
             Entity.move_update(self)
+
+        if getattr(getattr(self, "client", None), "trace_movement", False):
+            dx, dy = self.x - previous_x, self.y - previous_y
+            if abs(dx) >= 0.02 or abs(dy) >= 0.02:
+                logging.debug(
+                    "Movement trace correction ack=%d latest=%d pending=%d "
+                    "server=(%.3f, %.3f) predicted=(%.3f, %.3f) delta=(%+.3f, %+.3f)",
+                    sequence, self._movement_sequence, len(self._pending_movement),
+                    packet["x"], packet["y"], self.x, self.y, dx, dy,
+                )
 
     def _update_survival_state(self):
 

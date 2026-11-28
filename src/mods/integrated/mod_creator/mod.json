@@ -1,0 +1,19 @@
+{
+  "namespace": "mod_creator",
+  "name": "Mod Creator / 模组工坊",
+  "authors": [
+    "PyCraft2D"
+  ],
+  "version": "1.0.0",
+  "description": "Create empty Mods with lifecycle entrypoints, detect installed IDEs, configure and open development projects. 在模组菜单中新建 Mod，自动配置并打开开发环境。",
+  "game_versions": ">=0.0.1,<0.1.0",
+  "hot_load": true,
+  "hot_unload": true,
+  "priority": 50,
+  "entrypoints": {
+    "client": "client"
+  },
+  "dependencies": [],
+  "client": "required",
+  "server": "unsupported"
+}

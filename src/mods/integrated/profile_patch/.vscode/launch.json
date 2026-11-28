@@ -1,0 +1,33 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "PyCraft2D Client",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "C:\\Users\\21004\\IPcatcher\\PyCraft2D\\main.py",
+      "cwd": "C:\\Users\\21004\\IPcatcher\\PyCraft2D",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "subProcess": true,
+      "env": {
+        "PYTHONPATH": "C:\\Users\\21004\\IPcatcher\\PyCraft2D"
+      },
+      "python": "C:\\Users\\21004\\IPcatcher\\PyCraft2D\\.venv\\Scripts\\python.exe"
+    },
+    {
+      "name": "PyCraft2D Server",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "C:\\Users\\21004\\IPcatcher\\PyCraft2D\\start_server.py",
+      "cwd": "C:\\Users\\21004\\IPcatcher\\PyCraft2D",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "subProcess": true,
+      "env": {
+        "PYTHONPATH": "C:\\Users\\21004\\IPcatcher\\PyCraft2D"
+      },
+      "python": "C:\\Users\\21004\\IPcatcher\\PyCraft2D\\.venv\\Scripts\\python.exe"
+    }
+  ]
+}
