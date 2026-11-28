@@ -9,8 +9,10 @@ from src.client.GUI.inventory.creative_inventory import CreativeInventory
 from src.client.GUI.inventory.hotbar import HotBar
 from src.client.GUI.survival_hud import SurvivalHUD
 from src.server.attributes import BLOCKING_SPEED_MODIFIER
-from src.server.block_class import Block, SLABS, SupportedBlock
+from src.server.block_class import Block
 from src.server.blocks import AIR, WATER, PairedBlock
+from src.server.blocks.shaped_blocks import SLABS
+from src.server.blocks.support import SupportedBlock
 from src.server.entity import Entity
 from src.server.location import Location
 from src.server.material_class import create_block_for_placement

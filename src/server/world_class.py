@@ -601,7 +601,7 @@ class World:
             self.schedule_fluid_tick(nx, ny, nz)
 
     def schedule_chunk_fluids(self, rx: int):
-        from src.server.block_class import FluidBlock
+        from src.server.blocks.fluids import FluidBlock
 
         if self.structure_build_mode:
             return
@@ -620,7 +620,7 @@ class World:
             self.schedule_chunk_fluids(chunk_rx)
 
     def tick_fluids(self, max_updates: int = 4096):
-        from src.server.block_class import FluidBlock
+        from src.server.blocks.fluids import FluidBlock
 
         if self.structure_build_mode:
             return
@@ -1089,7 +1089,7 @@ class World:
             on_load()
 
         if self.structure_build_mode:
-            from src.server.block_class import ConnectableBarrier
+            from src.server.blocks.barriers import ConnectableBarrier
             for nx in (x - 1, x, x + 1):
                 neighbor = self.get_block(nx, y, z)
                 if isinstance(neighbor, ConnectableBarrier):
@@ -1301,7 +1301,7 @@ class World:
         普通方块没有这个钩子，因此不会增加加载成本；需要持续效果的
         方块（例如火把）可以在这里恢复定时器，而不依赖玩家重新放置。
         """
-        from src.server.block_class import ConnectableBarrier
+        from src.server.blocks.barriers import ConnectableBarrier
 
         for block in chunk.region_array.flat:
             if self.structure_build_mode and not isinstance(block, ConnectableBarrier):

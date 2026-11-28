@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from pathlib import Path
 
-from src.server.block_class import ConnectableBarrier
+from src.server.blocks.barriers import ConnectableBarrier
 from src.server.blocks import get_block_by_id
 from src.server.item_class import ItemStack
 from src.server.location import Location

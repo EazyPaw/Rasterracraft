@@ -19,7 +19,7 @@ from typing import Any
 import msgpack
 
 from src.server.blocks import AIR, get_block_by_id, has_block_id
-from src.server.block_class import ConnectableBarrier
+from src.server.blocks.barriers import ConnectableBarrier
 from src.server.entity_registry import create_entity_from_save, is_entity_persistent
 from src.server.location import Location
 
