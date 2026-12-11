@@ -19,6 +19,7 @@ import msgpack
 import src.server.biome as biome
 
 from src.server import save_manager
+from src.server.game_rules import GameRules
 from src.server.block_class import Block
 from src.server.blocks import AIR, FIRE, SNOW
 from src.server.damange_type import EXPLOSION, PLAYER_EXPLOSION
@@ -220,7 +221,8 @@ class Weather(Enum):
 
 class World:
     def __init__(self, server: "Server", id_name: str, generator: type[Generator],
-                 attribute: WorldAttribute, seed: int, *, generate_structures: bool = True) -> None:
+                 attribute: WorldAttribute, seed: int, *, generate_structures: bool = True,
+                 game_rules: GameRules | None = None) -> None:
         self.server = server
         self.id_name = id_name
         self.generator: Generator = generator(seed)
@@ -231,6 +233,7 @@ class World:
         self.dirty_chunks: set[int] = set()
         self._dirty_lock = threading.Lock()
         self.world_time = 0
+        self.game_rules = game_rules if game_rules is not None else GameRules()
         self.entities: dict[str, Entity] = {}
         self._entities_lock = threading.RLock()
         self._legacy_saved_entities_by_chunk: dict[int, list[dict]] = {}
@@ -275,7 +278,6 @@ class World:
         self._explosion_block_changes: set[tuple[int, int, int]] | None = None
         self._ticking_blocks: set[Block] = set()
         self._ticking_blocks_lock = threading.RLock()
-        self.random_tick_speed = 3
         self.weather: Weather = Weather.CLEAR
         self.weather_tick = self._random_weather_duration(self.weather)
         self.thundering = False
@@ -297,6 +299,19 @@ class World:
             "weather": self.weather.value,
             "remaining_ticks": int(self.weather_tick),
         }
+
+    def get_time_packet(self) -> dict:
+        return {
+            "__class__": "TimeUpdate",
+            "time": int(self.world_time),
+            "daylight_cycle": self.game_rules.get_boolean("doDaylightCycle"),
+            "reduced_debug_info": self.game_rules.get_boolean("reducedDebugInfo"),
+            "wall_jump_max": self.wall_jump_max,
+        }
+
+    @property
+    def wall_jump_max(self) -> int:
+        return max(0, self.game_rules.get_int("wallJumpMax"))
 
     def set_weather(
         self, weather: Weather | str, duration_ticks: int | None = None
@@ -342,6 +357,13 @@ class World:
             self._broadcast_weather()
         if self.weather is Weather.THUNDER and not self.structure_build_mode:
             self.tick_lightning()
+        if self.weather is not Weather.CLEAR and not self.structure_build_mode:
+            for rx in tuple(self.regions):
+                if random.randrange(16) == 0:
+                    x, z = rx * 16 + random.randrange(16), random.randrange(2)
+                    height = self.get_precipitation_height(x, z)
+                    if height is not None and height > 0 and self.get_block(x, height - 1, z).solid:
+                        self._try_accumulate_snow(x, height - 1, z)
 
     def get_precipitation_height(self, x: int, z: int = 0) -> int | None:
         chunk = self.regions.get(x // 16)
@@ -388,7 +410,8 @@ class World:
                 self.spawn_entity(LightningBolt(x, y, self, z))
 
     def tick_random_blocks(self) -> None:
-        if self.structure_build_mode:
+        speed = self.game_rules.get_int("randomTickSpeed")
+        if self.structure_build_mode or speed <= 0:
             return
         section_count = (self.attribute.MAX_BUILD_HEIGHT + 15) // 16
         for rx, chunk in list(self.regions.items()):
@@ -397,7 +420,7 @@ class World:
                 y_end = min(self.attribute.MAX_BUILD_HEIGHT, y_start + 16)
                 if y_start >= y_end:
                     continue
-                for _ in range(self.random_tick_speed):
+                for _ in range(speed):
                     x = rx * 16 + random.randrange(16)
                     y = random.randrange(y_start, y_end)
 
@@ -406,8 +429,6 @@ class World:
                         continue
                     block = self.get_block(x, y, z)
                     block.on_random_tick()
-                    if self.weather is not Weather.CLEAR and block.solid:
-                        self._try_accumulate_snow(x, y, z)
 
     def register_ticking_block(self, block: Block) -> None:
         with self._ticking_blocks_lock:
@@ -1376,6 +1397,8 @@ class World:
             if explosion_power is None
             else min(1.0, 1.0 / max(1.0, float(explosion_power)))
         )
+        if not self.game_rules.get_boolean("doTileDrops"):
+            drops = ()
         for stack in drops:
             if random.random() > drop_chance:
                 continue

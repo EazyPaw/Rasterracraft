@@ -2,6 +2,7 @@
 import math
 import random
 
+from src.server.game_rules import game_rule_enabled
 from src.server.entity import Entity
 from src.server.entity_registry import register_entity
 from src.server.blocks import AIR, FIRE
@@ -29,7 +30,7 @@ class LightningBolt(Entity):
 
     def _ignite(self, x, y, z):
         world = self.world
-        if not getattr(world, "do_fire_tick", True):
+        if not game_rule_enabled(world, "doFireTick", legacy_attribute="do_fire_tick"):
             return
         # EntityLightningBolt checks a ten-block loaded area before ignition.
         if any(rx not in world.regions for rx in range(

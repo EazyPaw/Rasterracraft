@@ -2,6 +2,7 @@
 import math
 import random
 
+from src.server.game_rules import game_rule_enabled
 from src.server.entity import Entity
 from src.server.entity_registry import register_entity
 from src.server.damange_type import EXPLOSION, PLAYER_EXPLOSION, GENERIC, MOB_ATTACK, THORNS
@@ -203,6 +204,7 @@ class EnderDragon(Entity):
     def _break_terrain(self):
         from src.server.blocks import AIR
         protected = {"barrier", "obsidian", "end_stone", "bedrock", "command_block", "end_portal", "end_portal_frame"}
+        griefing = game_rule_enabled(self.world, "mobGriefing", legacy_attribute="mob_griefing")
         self.slowed = False
         broken = 0
         visited = set()
@@ -218,7 +220,7 @@ class EnderDragon(Entity):
                         block = self.world.get_block(x, y, z)
                         if block.block_id == "air":
                             continue
-                        if block.block_id in protected or not getattr(self.world, "mob_griefing", True):
+                        if block.block_id in protected or not griefing:
                             self.slowed = True
                         elif broken < 48:
                             self.world.set_block(AIR(), x, y, z, block_update=False)
@@ -325,10 +327,11 @@ class EnderDragon(Entity):
             self.world.spawn_particle(EXPLOSION_EMITTER(cx, cy, 0, data={"power": 2}))
         elif self.death_ticks % 2 == 0:
             self.world.spawn_particle(ExplosionParticle(cx, cy, 0))
-        if self.death_ticks > 150 and self.death_ticks % 5 == 0 and getattr(self.world, "do_mob_loot", True):
+        mob_loot = game_rule_enabled(self.world, "doMobLoot", legacy_attribute="do_mob_loot")
+        if self.death_ticks > 150 and self.death_ticks % 5 == 0 and mob_loot:
             self.world.spawn_experience(self.x + 8, self.y + 4, 0, 1000)
         if self.death_ticks >= 200:
-            if getattr(self.world, "do_mob_loot", True):
+            if mob_loot:
                 self.world.spawn_experience(self.x + 8, self.y + 4, 0, 2000)
             fight = getattr(self.world, "end_fight", None)
             if fight is not None:

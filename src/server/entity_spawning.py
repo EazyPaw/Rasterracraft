@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+from src.server.game_rules import game_rule_enabled
 
 from src.server.entity_registry import create_entity
 from src.server.tags import BlockTag
@@ -204,7 +205,8 @@ def tick_monster_spawning(world):
         return
     players = _spawn_players(world)
     tick_monster_despawning(world, players)
-    if not players or getattr(world, "disable_mob_generation", False) or peaceful(world):
+    if (not players or getattr(world, "disable_mob_generation", False)
+            or peaceful(world) or not game_rule_enabled(world, "doMobSpawning")):
         return
     neighborhoods = {rx for p in players for rx in range(math.floor(p.x / 16) - 8,
                                                         math.floor(p.x / 16) + 9)}
@@ -306,7 +308,7 @@ def tick_nether_spawning(world):
         if not mob.persistence_required and (distance > 128 ** 2 or
                 (distance > 32 ** 2 and random.randrange(100) == 0)):
             world.remove_entity(mob)
-    if len(monsters) >= 24 * len(players):
+    if len(monsters) >= 24 * len(players) or not game_rule_enabled(world, "doMobSpawning"):
         return
     eligible = sorted({rx for p in players for rx in range(int(p.x // 16) - 7, int(p.x // 16) + 8)
                        if world.is_chunk_loaded(rx)})

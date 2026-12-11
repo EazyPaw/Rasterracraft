@@ -22,6 +22,7 @@ import numpy as np
 import src.server.generator as generator
 from src.server import save_manager
 from src.server.commands import CommandExecutor
+from src.server.game_rules import GameRules, game_rule_enabled
 from src.server.inventory import (
     Inventory,
     normalize_inventory_payload,
@@ -124,7 +125,9 @@ class Server:
                 continue
             if inp[0] == "/":
                 inp = inp[1:]
-            cmd = inp.split(" ")
+            cmd = inp.split()
+            if not cmd:
+                continue
             result = self.command_executor.execute_command("server_cmd", cmd)
             if isinstance(result, Text):
                 result = result.to_plain_string()
@@ -262,7 +265,7 @@ class Server:
                 )
                 self.server.send_client_socket(
                     player,
-                    {"__class__": "TimeUpdate", "time": int(player.world.world_time)},
+                    player.world.get_time_packet(),
                     "Forward",
                 )
                 self.server.send_client_socket(player, player, "GamemodeUpdate")
@@ -499,6 +502,7 @@ class Server:
         else:
             generator_factory = generator_type
 
+        game_rules = GameRules(world_meta.get("game_rules"))
         self.worlds["overworld"] = World(
             self,
             "overworld",
@@ -508,6 +512,7 @@ class Server:
             generate_structures=bool(world_meta.get(
                 "generate_structures", (self.level_data or {}).get("generate_structures", True)
             )),
+            game_rules=game_rules,
         )
         self.worlds["overworld"].world_time = world_time
         if self.save_id:
@@ -569,12 +574,16 @@ class Server:
         self.worlds["nether"] = World(
             self, "nether", generator.Nether, WorldAttribute(environment=-1),
             seed, generate_structures=bool(world_meta.get("generate_structures", True)),
+            game_rules=game_rules,
         )
         self.worlds["nether"].world_time = int(nether_meta.get("world_time", world_time))
         self.worlds["nether"].queue_saved_entities(nether_meta.get("entities", ()))
         self.worlds["nether"].disable_mob_generation = bool(nether_meta.get("disable_mob_generation", False))
         end_meta = (self.level_data or {}).get("worlds", {}).get("end", {})
-        self.worlds["end"] = World(self, "end", generator.End, WorldAttribute(environment=1), seed)
+        self.worlds["end"] = World(
+            self, "end", generator.End, WorldAttribute(environment=1), seed,
+            game_rules=game_rules,
+        )
         self.worlds["end"].world_time = int(end_meta.get("world_time", 0))
         self.worlds["end"].queue_saved_entities(end_meta.get("entities", ()))
         self.worlds["end"].end_fight.restore(end_meta.get("dragon_fight", {}))
@@ -604,7 +613,8 @@ class Server:
             player.tick_server()
         finish_section("players")
         for world in self.worlds.values():
-            world.world_time = (world.world_time + 1) % 24000
+            if game_rule_enabled(world, "doDaylightCycle"):
+                world.world_time = (world.world_time + 1) % 24000
             world.tick_weather()
             from src.server.entity_spawning import tick_nether_spawning, tick_monster_spawning
             tick_monster_spawning(world)
@@ -618,7 +628,7 @@ class Server:
             for player in self.players:
                 self.send_client_socket(
                     player,
-                    {"__class__": "TimeUpdate", "time": int(player.world.world_time)},
+                    player.world.get_time_packet(),
                     "Forward",
                 )
         finish_section("time_sync")
@@ -667,7 +677,8 @@ class Server:
                 for player in eligible
             ):
                 continue
-            world.world_time = 0
+            if game_rule_enabled(world, "doDaylightCycle"):
+                world.world_time = 0
             set_weather = getattr(world, "set_weather", None)
             if callable(set_weather):
                 set_weather("clear")
@@ -930,6 +941,8 @@ class Server:
                 "disable_mob_generation": bool(world.disable_mob_generation),
                 "generate_structures": bool(world.generate_structures),
             })
+            if world.id_name == getattr(self, "main_world_id", "overworld"):
+                world_meta["game_rules"] = world.game_rules.to_dict()
             if world.structure_build_mode:
                 world_meta["structure_build_state"] = world.structure_build_state_data()
             else:

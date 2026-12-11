@@ -1,7 +1,10 @@
+import random
+
 import pygame
 
 from src.server.block_class import Block
 from src.server.block_collision import EMPTY
+from src.server.game_rules import game_rule_enabled
 from src.server.utils import client_method
 
 from . import register_block
@@ -647,6 +650,40 @@ class LAVA(FluidBlock):
     # 1.8.9 applies water currents through handleMaterialAcceleration, while
     # lava travel only uses its movement acceleration, drag and gravity.
     entity_current_push = 0.0
+
+    def on_random_tick(self):
+        if not self.is_source or self.location is None:
+            return
+        world = self.location.world
+        if not game_rule_enabled(world, "doFireTick", legacy_attribute="do_fire_tick"):
+            return
+        from .fire import FIRE, _adjacent, fire_odds
+
+        x, y, z = self.location.x, self.location.y, self.location.z
+        rise = random.randrange(3)
+        if rise:
+            for _ in range(rise):
+                x += random.randrange(-1, 2)
+                y += 1
+                z += random.randrange(-1, 2)
+                if not world.is_position_loaded(x, y, z):
+                    return
+                block = world.get_block(x, y, z)
+                if block.block_id == "air" and any(
+                    fire_odds(world.get_block(*pos))[0] for pos in _adjacent(x, y, z)
+                ):
+                    world.set_block(FIRE(), x, y, z)
+                    return
+                if block.solid:
+                    return
+        else:
+            for _ in range(3):
+                px = x + random.randrange(-1, 2)
+                pz = z + random.randrange(-1, 2)
+                if (world.is_position_loaded(px, y + 1, pz)
+                        and fire_odds(world.get_block(px, y, pz))[0]
+                        and world.get_block(px, y + 1, pz).block_id == "air"):
+                    world.set_block(FIRE(), px, y + 1, pz)
 
     def _in_nether(self):
         world = getattr(self.location, "world", None)

@@ -1077,7 +1077,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     if mark:
                         mark("terrain_effects")
                     self.draw_structure_build_outline()
-                    if self.debug:
+                    if self.debug and not getattr(self.client_world, "reduced_debug_info", False):
                         self.draw_biome_debug_overlay()
                     self.draw_precipitation()
                     if mark:
@@ -1277,7 +1277,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         if "invisibility" not in getattr(player, "active_effects", {}):
             player.skeleton.draw()
         player.skeleton.draw_fire_overlay()
-        if getattr(self, "show_entity_hitboxes", False):
+        if getattr(self, "show_entity_hitboxes", False) and not getattr(self.client_world, "reduced_debug_info", False):
             self.draw_skeleton_hitbox(player, player.skeleton)
 
     def draw_sleep_overlay(self) -> None:
@@ -1383,7 +1383,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 draw_fire = getattr(entity.skeleton, "draw_fire_overlay", None)
                 if callable(draw_fire):
                     draw_fire()
-            if getattr(self, "show_entity_hitboxes", False):
+            if getattr(self, "show_entity_hitboxes", False) and not getattr(self.client_world, "reduced_debug_info", False):
                 self.draw_skeleton_hitbox(entity, entity.skeleton)
 
     def draw_status_effect_overlay(self) -> None:

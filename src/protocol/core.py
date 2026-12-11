@@ -235,6 +235,7 @@ packet_spec("AttackEntity", SERVERBOUND, fields=("uuid", "direction"), required=
 packet_spec("InteractEntity", SERVERBOUND, fields=("uuid",), required=("uuid",))
 packet_spec("SelfDamage", SERVERBOUND)
 packet_spec("ChatMessage", SERVERBOUND, CLIENTBOUND, fields=("text", "color"), required=("text",))
+packet_spec("DeathMessage", CLIENTBOUND, fields=("message",), required=("message",))
 packet_spec("ClientShutdown", SERVERBOUND)
 packet_spec("InventoryClick", SERVERBOUND, fields=("slot", "button"), required=("slot", "button"))
 packet_spec("ContainerClick", SERVERBOUND, fields=("container", "slot", "button", "click_sequence"), required=("container", "slot", "button"))
@@ -278,7 +279,7 @@ packet_spec("BlockUpdate", CLIENTBOUND, fields=("x", "y", "z", "block_data", "bl
 packet_spec("LightUpdate", CLIENTBOUND, fields=("rx", "format", "height", "sky_light", "block_light", "light_array", "sky_light_array", "block_light_array"), required=("rx",))
 packet_spec("BiomeUpdate", CLIENTBOUND, fields=("rx", "biome_array"), required=("rx", "biome_array"))
 packet_spec("UnloadChunk", CLIENTBOUND, fields=("rx",), required=("rx",))
-packet_spec("TimeUpdate", CLIENTBOUND, fields=("time",), required=("time",))
+packet_spec("TimeUpdate", CLIENTBOUND, fields=("time", "daylight_cycle", "reduced_debug_info", "wall_jump_max"), required=("time",))
 packet_spec("WorldLoadStart", CLIENTBOUND, fields=("regions", "world_id", "environment", "height", "reset"), required=("regions",))
 packet_spec("WorldLoadComplete", CLIENTBOUND, fields=("regions",), required=("regions",))
 packet_spec("WeatherUpdate", CLIENTBOUND, fields=("weather", "remaining_ticks"), required=("weather",))
@@ -307,4 +308,4 @@ packet_spec("PortalEffect", CLIENTBOUND, fields=("active", "duration", "fade_in"
 packet_spec("BossState", CLIENTBOUND, fields=("world_id", "uuid", "active", "name", "health", "max_health", "color"), required=("world_id", "uuid", "active"))
 packet_spec("StructureBuildState", CLIENTBOUND, fields=("mode", "bounds", "full", "void_cells", "void_add", "void_remove"), required=("mode",))
 
-packet_spec("PlayerMovementState", CLIENTBOUND, fields=("x", "y", "motion", "on_ground", "flying", "jump_ticks", "sequence", "body_facing", "front_view", "turn_target", "turn_ticks"), required=("x", "y", "motion", "on_ground", "flying", "jump_ticks", "sequence"))
+packet_spec("PlayerMovementState", CLIENTBOUND, fields=("x", "y", "motion", "on_ground", "flying", "jump_ticks", "sequence", "body_facing", "front_view", "turn_target", "turn_ticks", "wall_jumps_used", "jump_input_held"), required=("x", "y", "motion", "on_ground", "flying", "jump_ticks", "sequence"))

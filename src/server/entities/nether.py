@@ -2,6 +2,7 @@
 import math
 import random
 
+from src.server.game_rules import game_rule_enabled
 from src.server.entity import Entity
 from src.server.entity_AI import HostileMobAI
 from src.server.entity_registry import register_entity
@@ -137,6 +138,9 @@ class SmallFireball(Projectile):
         return True
 
     def on_hit_block(self, result):
+        owner = self.get_owner()
+        if getattr(owner, "entity_id", None) != "player" and not game_rule_enabled(self.world, "mobGriefing"):
+            return True
         from src.server.blocks import FIRE
         x = math.floor(result.x + result.normal_x * 0.51)
         y = math.floor(result.y + result.normal_y * 0.51)
@@ -165,8 +169,10 @@ class LargeFireball(SmallFireball):
                         and getattr(self.get_owner(), "entity_id", "") == "player")
             result.target.apply_damage(1000 if returned else 6, GENERIC if returned else FIREBALL,
                                        source=self.get_owner() or self)
+        griefing = game_rule_enabled(self.world, "mobGriefing")
         self.world.spawn_explosion(Location(self.world, result.x, result.y, self.z),
-                                   power=1, catch_fire=True, source=self.get_owner())
+                                   power=1, break_block=griefing, catch_fire=griefing,
+                                   source=self.get_owner())
         self.discard()
 
     def apply_damage(self, amount, damage_type=GENERIC, source=None, knockback=None, **kwargs):

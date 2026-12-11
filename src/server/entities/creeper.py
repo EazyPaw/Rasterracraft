@@ -1,6 +1,7 @@
 """Server-side EntityCreeper / EntityAICreeperSwell behavior (1.8.9)."""
 import random
 
+from src.server.game_rules import game_rule_enabled
 from src.server.entity import Entity
 from src.server.entity_AI import HostileMobAI, Goal, GoalFlag
 from src.server.entity_registry import register_entity
@@ -79,7 +80,8 @@ class Creeper(Entity):
             self.world.remove_entity(self)
             self.world.spawn_explosion(Location(self.world, self.x + self.width / 2,
                 self.y, self.z), power=self.explosion_radius * (2 if self.powered else 1),
-                source=self, break_block=bool(getattr(self.world, "mob_griefing", True)))
+                source=self, break_block=game_rule_enabled(
+                    self.world, "mobGriefing", legacy_attribute="mob_griefing"))
 
     def move_update(self):
         if not self.removed:

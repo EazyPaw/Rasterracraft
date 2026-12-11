@@ -447,6 +447,8 @@ def _simulate_player_input(packet: dict, player: Player) -> None:
         "motion": {"x": player.motion.x, "y": player.motion.y},
         "on_ground": player.on_ground, "flying": player.flying,
         "jump_ticks": player.jump_ticks,
+        "wall_jumps_used": player.wall_jumps_used,
+        "jump_input_held": player.jump_input_held,
         "body_facing": player.body_facing, "front_view": player.front_view,
         "turn_target": player.turn_target, "turn_ticks": player.turn_ticks,
     }, "Forward")
@@ -608,7 +610,8 @@ def _handle_chat_message(packet: dict, player: Player) -> None:
                 result = f"§c命令执行错误: {cmd_text}"
                 color = (255, 85, 85)
             # 回显仅发送给执行者
-            server.send_chat_to_player(player, result, color)
+            if result is not None:
+                server.send_chat_to_player(player, result, color)
         return
     # 普通聊天：广播给所有玩家
     formatted = f"<{player.name}> {text}"
@@ -913,7 +916,6 @@ def _handle_request_respawn(packet: dict, player: Player) -> None:
     player.exhaustion = 0.0
     player.food_tick_timer = 0
     player.fall_distance = 0.0
-    player.score = 0
     player.clear_breaking()
     player.clear_eating()
     player.clear_blocking()

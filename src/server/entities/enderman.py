@@ -3,6 +3,7 @@
 import math
 import random
 
+from src.server.game_rules import game_rule_enabled
 from src.server.attributes import AttributeModifier
 from src.server.biome import get_precipitation_type
 from src.server.block_collision import FULL_BLOCK, coerce_collision_shape
@@ -366,7 +367,7 @@ class Enderman(Entity):
         ))
 
     def tick_carried_block(self):
-        if not getattr(self.world, "mob_griefing", True):
+        if not game_rule_enabled(self.world, "mobGriefing", legacy_attribute="mob_griefing"):
             return
         carrying = self.carried_block is not None
         if random.randrange(2000 if carrying else 20) != 0:

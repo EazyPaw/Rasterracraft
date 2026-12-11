@@ -183,6 +183,8 @@ def _handle_teleport(packet: dict, client: "Client") -> None:
     client.client_player._pending_movement = []
     client.client_player.jump_ticks = 0
     client.client_player.jumping = False
+    client.client_player.wall_jumps_used = 0
+    client.client_player.jump_input_held = False
     client.client_player.motion.x = 0
     client.client_player.motion.y = 0
     client.client_player.in_fluid = client.client_player.in_water = client.client_player.in_lava = False
@@ -392,6 +394,16 @@ def _handle_unload_chunk(packet: dict, client: "Client") -> None:
 @CLIENT_PACKET_DISPATCHER.handler("TimeUpdate")
 def _handle_time_update(packet: dict, client: "Client") -> None:
     client.client_world.world_time = packet["time"] % 24000
+    client.client_world.daylight_cycle = packet.get("daylight_cycle", True)
+    client.client_world.reduced_debug_info = packet.get("reduced_debug_info", False)
+    client.client_world.wall_jump_max = max(0, int(packet.get("wall_jump_max", 1)))
+
+
+@CLIENT_PACKET_DISPATCHER.handler("DeathMessage")
+def _handle_death_message(packet: dict, client: "Client") -> None:
+    from src.client.GUI.death_screen import translate_death_message
+
+    client.add_chat_message(translate_death_message(client.resources_manager, packet["message"]))
 
 
 @CLIENT_PACKET_DISPATCHER.handler("WorldLoadStart")

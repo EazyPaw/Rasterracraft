@@ -12,6 +12,7 @@ from src.client.game_mode import get_gamemode_by_id
 from src.server.blocks import get_block_by_id
 from src.server.entity import Entity
 from src.server.enchantments import get_enchantment
+from src.server.game_rules import game_rule_enabled
 from src.server.location import Location
 from src.server.materials import get_material_by_id
 from src.server.player import Player
@@ -519,6 +520,23 @@ class CommandExecutor:
         else:
             raise ValueError(f"Invalid args: {args}")
 
+    @register_command("gamerule")
+    def gamerule_command(self, args, executor: Player | str):
+        if isinstance(executor, Player) and not executor.is_operator:
+            raise ValueError("You do not have permission to use /gamerule")
+        world = self.server.worlds.get(self.server.main_world_id)
+        if world is None:
+            raise ValueError("World is not initialized")
+        if not args:
+            return ", ".join(world.game_rules.keys())
+        name = str(args[0])
+        if len(args) == 1:
+            if not world.game_rules.has(name):
+                raise ValueError(f"Unknown game rule: {name}")
+            return f"{name} = {world.game_rules.get_string(name)}"
+        world.game_rules.set_or_create(name, " ".join(args[1:]))
+        return f"Game rule {name} has been updated to {world.game_rules.get_string(name)}"
+
     @register_command("weather")
     def weather(self, args, executor: Player | str):
         if not args or args[0].lower() == "query":
@@ -975,12 +993,11 @@ class CommandExecutor:
             "load <name> [x y z]|list>"
         )
 
-    def execute_command(self, executor: Player | str, args: list) -> str | Text:
-        cmd = args.pop(0)
+    def execute_command(self, executor: Player | str, args: list) -> str | Text | None:
+        cmd, *args = args
         if cmd in self.commands_map:
             try:
-                return_info = self.commands_map[cmd](args, executor)
-                return return_info
+                result = self.commands_map[cmd](args, executor)
             except Exception as e:
                 if self.server.commands_error_traceback:
                     logging.error(
@@ -989,6 +1006,23 @@ class CommandExecutor:
                 else:
                     logging.error(f"Unknown or invalid command: {cmd}\n{e}")
                 return f"Unknown or invalid command: {cmd}\n{e}"
+            direct_query = (
+                (cmd == "gamerule" and len(args) < 2)
+                or cmd in {"tps", "mspt", "locate", "regions", "players"}
+                or (cmd in {"time", "weather"} and (not args or args[0] == "query"))
+            )
+            if not isinstance(executor, Player) or direct_query or not result:
+                return result
+            world = executor.world
+            message = result.to_plain_string() if isinstance(result, Text) else result
+            if game_rule_enabled(world, "logAdminCommands"):
+                logging.info("[%s: %s]", executor.name, message)
+            if not game_rule_enabled(world, "sendCommandFeedback"):
+                return None
+            for player in tuple(self.server.players):
+                if player is not executor and player.is_operator:
+                    self.server.send_chat_to_player(player, f"[{executor.name}: {message}]", (170, 170, 170))
+            return result
         else:
             return f"Unknown or invalid command: {cmd}"
 

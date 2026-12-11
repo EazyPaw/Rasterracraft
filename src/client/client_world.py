@@ -46,6 +46,7 @@ class ClientWorld:
         self.biome_map: dict[int, np.ndarray[Any, np.dtype[np.str_]]] = {}
         self.y_max = 256
         self.world_time = 0
+        self.wall_jump_max = 1
         self.weather = "clear"
         self.weather_remaining_ticks = 0
         self.client = client

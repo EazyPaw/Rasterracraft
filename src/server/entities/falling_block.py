@@ -5,6 +5,8 @@ from src.client.entity_skeleton import EntitySkeleton
 from src.server import blocks
 from src.server.entity import Entity
 from src.server.entity_registry import register_entity
+from src.server.game_rules import game_rule_enabled
+from src.server.item_class import ItemStack
 from src.server.location import Location
 from src.server.utils import client_method
 
@@ -71,6 +73,10 @@ class FallingBlock(Entity):
             elif not getattr(target, "has_collision_box", lambda: False)():
                 self.world.break_block(loc)
                 self.world.set_block(self.block, loc)
+            elif game_rule_enabled(self.world, "doEntityDrops"):
+                from src.server.materials import get_block_item
+
+                self.drop_item_stack(ItemStack(get_block_item(self.block)), speed=0)
             self.world.remove_entity(self)
 
 

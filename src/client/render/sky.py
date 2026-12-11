@@ -140,6 +140,9 @@ class SkyMixin:
         now = pygame.time.get_ticks()
         elapsed = max(0, now - self._last_daytime_update) / 1000.0
         self._last_daytime_update = now
+        if not getattr(self.client_world, "daylight_cycle", True):
+            self.day_time = float(self.client_world.world_time)
+            return
 
         # 现实时间 → 游戏刻转换
         tick_delta = elapsed * (DAY_TICKS / DAY_LENGTH_SECONDS)

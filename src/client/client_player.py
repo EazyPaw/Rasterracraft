@@ -377,7 +377,8 @@ class ClientPlayer(Entity):
         self.on_ground = bool(packet["on_ground"])
         self.flying = bool(packet["flying"])
         self.jump_ticks = int(packet["jump_ticks"])
-        for name in ("body_facing", "front_view", "turn_target", "turn_ticks"):
+        for name in ("body_facing", "front_view", "turn_target", "turn_ticks",
+                     "wall_jumps_used", "jump_input_held"):
             if name in packet:
                 setattr(self, name, packet[name])
         self._pending_movement = [

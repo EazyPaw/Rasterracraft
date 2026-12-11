@@ -1,4 +1,5 @@
 import random
+from src.server.game_rules import game_rule_enabled
 
 import pygame
 
@@ -375,6 +376,8 @@ class FARMLAND(Block):
         )
         if (
             self.location is not None
+            and (getattr(entity, "entity_id", None) == "player"
+                 or game_rule_enabled(self.location.world, "mobGriefing"))
             and volume > 0.512
             and random.random() < max(0.0, float(fall_distance) - 0.5)
         ):

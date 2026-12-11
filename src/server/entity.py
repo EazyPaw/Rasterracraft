@@ -18,6 +18,7 @@ from src.server.damange_type import (
     PLAYER_ATTACK,
 )
 from src.server.location import Vector
+from src.server.game_rules import game_rule_enabled
 from src.server.tags import DamageTag
 from src.server.utils import is_safe_value
 from src.server.block_collision import EMPTY, coerce_collision_shape
@@ -106,6 +107,8 @@ class Entity:
         self._jumped_this_tick = False
         self.jump_ticks = 0
         self.jumping = False
+        self.wall_jumps_used = 0
+        self.jump_input_held = False
         self.fire_ticks = 0
         self.active_effects: dict[str, StatusEffectInstance] = {}
         self.absorption_amount = 0.0
@@ -807,11 +810,12 @@ class Entity:
         max_x = math.ceil(self.x + self.width - epsilon)
         min_y = math.floor(self.y + epsilon)
         max_y = math.ceil(self.y + self.height - epsilon)
+        layer = getattr(self, "z", 0)
         samples: dict[str, dict[str, object]] = {}
 
         for block_x in range(min_x, max_x):
             for block_y in range(min_y, max_y):
-                block = self._get_block_at(block_x, block_y)
+                block = self._get_block_at(block_x, block_y, layer)
                 if not getattr(block, "is_fluid", False):
                     continue
 
@@ -961,13 +965,18 @@ class Entity:
 
     def on_landed(self, fall_distance: float, impact_velocity: float = 0.0, *,
                   apply_velocity: bool = True) -> bool:
-        ground = self.get_ground_block()
+        ground = self._get_landing_block()
         location = getattr(ground, "location", None)
-        if ground is None or location is None:
+        if ground is None:
+            self.cause_fall_damage(fall_distance)
+            return False
+        changed = bool(ground.on_fallen_on(self, max(0.0, float(fall_distance))))
+        if location is None:
+            if apply_velocity:
+                ground.on_landed(self, float(impact_velocity))
             return False
         world = location.world
         coordinates = int(location.x), int(location.y), int(location.z)
-        changed = bool(ground.on_fallen_on(self, max(0.0, float(fall_distance))))
         replacement = world.get_block(*coordinates)
         if apply_velocity:
             replacement.on_landed(self, float(impact_velocity))
@@ -1014,25 +1023,40 @@ class Entity:
                         return True
         return False
 
-    def _check_support_at(self, x: float | None = None, y: float | None = None) -> bool:
+    def _supporting_block_position(
+        self, x: float | None = None, y: float | None = None, *, prefer_center: bool = False
+    ) -> tuple[int, int, int] | None:
         x = self.x if x is None else x
         y = self.y if y is None else y
         epsilon = 1.0e-7
         min_x = math.floor(x) - 1
         max_x = math.floor(x + self.width) + 1
 
+        layer = getattr(self, "z", 0)
+        center_x = math.floor(x + self.width * 0.5)
+        support = None
         for block_x in range(min_x, max_x + 1):
             for block_y in range(math.floor(y) - 2, math.floor(y) + 1):
                 for box in self._get_collision_boxes(
-                    block_x, block_y, getattr(self, "z", 0)
+                    block_x, block_y, layer
                 ):
                     horizontal = (
                         box.max_x > x + epsilon and box.min_x < x + self.width - epsilon
                     )
                     top_near_feet = y - 0.01 <= box.max_y <= y + epsilon
                     if horizontal and top_near_feet:
-                        return True
-        return False
+                        if not prefer_center or block_x == center_x:
+                            return block_x, block_y, layer
+                        if support is None:
+                            support = block_x, block_y, layer
+        return support
+
+    def _check_support_at(self, x: float | None = None, y: float | None = None) -> bool:
+        return self._supporting_block_position(x, y) is not None
+
+    def _get_landing_block(self):
+        position = self._supporting_block_position(prefer_center=True)
+        return self._get_block_at(*position) if position is not None else None
 
     def _prevent_edge_fall(self, dx: float) -> float:
         if dx == 0 or not self.on_ground or not self.sneaking:
@@ -1335,7 +1359,41 @@ class Entity:
         """Request jumping for this tick; onLivingUpdate handles the cooldown."""
         self.jumping = True
 
+    def _ground_jump_velocity(self) -> float:
+        # Vanilla widens the base impulse and Jump Boost from floats separately.
+        boost = self.active_effects.get("jump_boost")
+        level = boost.amplifier + 1 if boost is not None else 0
+        base = struct.unpack("f", struct.pack("f", self.jump_height - 0.1 * level))[0]
+        bonus = struct.unpack("f", struct.pack("f", 0.10000000149011612 * level))[0]
+        return base + bonus
+
+    def _take_off(self) -> None:
+        self.motion.y = self._ground_jump_velocity()
+        if self.sprinting:
+            self.motion.x += (1 if self.facing == 1 else -1) * 0.20000000298023224
+        self._jumped_this_tick = True
+        self.jump_ticks = 10
+
+    def _jump_height_limit(self, max_height: float) -> float:
+        """Simulate free upward travel until the apex or the useful scan limit."""
+        velocity = self._ground_jump_velocity()
+        gravity, drag = self.gravity, self.drag_vertical
+        height = 0.0
+        while velocity > 0.0:
+            height += velocity
+            if height >= max_height:
+                return max_height
+            next_velocity = (velocity - gravity) * drag
+            if abs(next_velocity) < 0.005:
+                break
+            if next_velocity >= velocity:
+                return max_height
+            velocity = next_velocity
+        return height
+
     def _tick_jump(self):
+        pressed = self.jumping and not self.jump_input_held
+        self.jump_input_held = self.jumping
         if self.jump_ticks > 0:
             self.jump_ticks -= 1
         if not self.jumping:
@@ -1350,17 +1408,51 @@ class Entity:
             # so use the upward input as well as vanilla's wall collision.
             self.motion.y = max(0.2, self.motion.y)
         elif self.on_ground and self.jump_ticks == 0:
-            # getJumpUpwardsMotion returns 0.42F (widened to double).
-            # Jump Boost is already included by the jump_strength modifier.
-            boost = self.active_effects.get("jump_boost")
-            level = boost.amplifier + 1 if boost is not None else 0
-            float32 = lambda value: struct.unpack("f", struct.pack("f", value))[0]
-            self.motion.y = float32(self.jump_height - 0.1 * level)
-            self.motion.y += float32(0.10000000149011612 * level)
-            if self.sprinting:
-                self.motion.x += (1 if self.facing == 1 else -1) * 0.20000000298023224
-            self._jumped_this_tick = True
-            self.jump_ticks = 10
+            self._take_off()
+            self.wall_jumps_used = 0
+        elif (
+            not self.on_ground
+            and pressed
+            and self.entity_id == "player"
+            and not self.no_physics
+            and self.wall_jumps_used < getattr(self.world, "wall_jump_max", 1)
+        ):
+            wall = self._wall_jump_side()
+            if wall:
+                self._take_off()
+                self.motion.x -= wall * 0.06
+                self.wall_jumps_used += 1
+
+    def _wall_jump_side(self) -> int:
+        # Allow for the separation left by the normal collision sweep.
+        reach = 0.04
+        left, right = self.x, self.x + self.width
+        bottom, top = self.y, self.y + self.height
+        layer = getattr(self, "z", 0)
+        closest, side = reach, 0
+        contact = None
+        for block_x in range(math.floor(left - reach), math.floor(right + reach) + 1):
+            # Fences can extend above their block cell.
+            for block_y in range(math.floor(bottom) - 1, math.ceil(top)):
+                for box in self._get_collision_boxes(block_x, block_y, layer):
+                    if box.max_y <= bottom + 0.001 or box.min_y >= top - 0.001:
+                        continue
+                    for gap, direction in ((left - box.max_x, -1), (box.min_x - right, 1)):
+                        if -0.001 <= gap < closest:
+                            closest, side = gap, direction
+                            contact = block_x, max(bottom, box.min_y)
+        if contact is not None:
+            wall_x, contact_y = contact
+            # Probe the column beneath the contact, on the player's side of
+            # the wall, so the wall itself does not count as nearby ground.
+            depth = self._jump_height_limit(max(0.0, contact_y) / 0.8) * 0.8
+            if depth > 0.0:
+                first_y = math.ceil(contact_y) - 1
+                last_y = max(0, math.ceil(contact_y - depth) - 1)
+                for y in range(first_y, last_y - 1, -1):
+                    if getattr(self._get_block_at(wall_x - side, y, layer), "solid", False):
+                        return 0
+        return side
 
     def apply_movement_input(self, controls):
         """Shared prediction/server simulation; controls contain no position or velocity."""
@@ -1504,6 +1596,8 @@ class Entity:
 
         on_climbable = self._handle_on_climbable()
         self.collision_check(steps=4)
+        if self.on_ground:
+            self.wall_jumps_used = 0
         if on_climbable and self.horizontal_collision and not self.sneaking:
             self.motion.y = max(0.2, self.motion.y)
         self.call_inside_block_hooks()
@@ -1999,8 +2093,9 @@ class Entity:
         if death_sound and not self.silent and server is not None:
             server.broadcast_sound(death_sound, self.x, self.y, getattr(self, "z", 0), world=self.world)
         self.spawn_death_particles()
-        self.spawn_drops()
-        self.spawn_experience_reward()
+        if self.entity_id != "player" and game_rule_enabled(self.world, "doMobLoot"):
+            self.spawn_drops()
+            self.spawn_experience_reward()
         return True
 
     def get_experience_reward(self) -> int:

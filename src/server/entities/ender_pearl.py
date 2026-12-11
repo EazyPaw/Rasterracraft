@@ -2,6 +2,7 @@
 
 import random
 
+from src.server.game_rules import game_rule_enabled
 from src.server.damange_type import FALL
 from src.server.entities.thrown_item import ThrownItem, ThrownItemSkeleton
 from src.server.entity_registry import register_entity
@@ -31,6 +32,7 @@ class EnderPearl(ThrownItem):
         owner = self.get_owner()
         if self._can_teleport_owner(owner):
             if (getattr(owner, "entity_id", "") == "player"
+                    and game_rule_enabled(self.world, "doMobSpawning")
                     and not getattr(self.world, "disable_mob_generation", False)
                     and random.random() < 0.05):
                 from src.server.entities.endermite import Endermite

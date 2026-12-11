@@ -4,6 +4,7 @@ import random
 import pygame
 
 from src.client.entity_skeleton import BodyPart, Pose
+from src.server.game_rules import game_rule_enabled
 from src.server.blocks import AIR, DIRT
 from src.server.entities.animal import (
     Animal,
@@ -85,10 +86,11 @@ class Sheep(Animal):
     def eat_grass(self) -> None:
         x, y, z = self._grazing_position()
         above = self.world.get_block(x, y + 1, z)
-        if above.block_id in self.edible_plants:
-            self.world.set_block(AIR(), x, y + 1, z)
-        elif self.world.get_block(x, y, z).block_id == "grass_block":
-            self.world.set_block(DIRT(), x, y, z)
+        if game_rule_enabled(self.world, "mobGriefing"):
+            if above.block_id in self.edible_plants:
+                self.world.set_block(AIR(), x, y + 1, z)
+            elif self.world.get_block(x, y, z).block_id == "grass_block":
+                self.world.set_block(DIRT(), x, y, z)
         self.sheared = False
         if self.is_baby:
             self.set_age(min(0, self.age_ticks + 1200))

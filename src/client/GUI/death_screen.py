@@ -6,12 +6,22 @@ from src.client.GUI.gui import GUI
 from src.server.text import Text, TextColor
 
 
+def translate_death_message(translations, message: dict) -> str:
+    args = [
+        translations.get_translation_key(value["translate"])
+        if isinstance(value, dict) and isinstance(value.get("translate"), str)
+        else str(value)
+        for value in message.get("args", ())
+    ]
+    return translations.get_translation_key(message.get("key", "death.attack.generic"), *args)
+
+
 class DeathScreen(GUI):
     def __init__(self, render, death_message: dict | None = None, score: int = 0):
         super().__init__(render)
         self.priority = 1500
         self.score = int(score)
-        self.death_message = death_message or {
+        self.death_message = death_message if death_message is not None else {
             "key": "death.attack.generic",
             "args": [getattr(render.client.client_player, "name", "Player")],
         }
@@ -32,20 +42,10 @@ class DeathScreen(GUI):
         if isinstance(death_message, dict):
             self.death_message = death_message
 
-    def _resolve_translation_arg(self, value):
-        if isinstance(value, dict) and isinstance(value.get("translate"), str):
-            return self.render.client.resources_manager.get_translation_key(
-                value["translate"]
-            )
-        return str(value)
-
     def get_death_message_text(self) -> str:
-        key = str(self.death_message.get("key", "death.attack.generic"))
-        args = tuple(
-            self._resolve_translation_arg(value)
-            for value in self.death_message.get("args", ())
-        )
-        return self.render.client.resources_manager.get_translation_key(key, *args)
+        if not self.death_message:
+            return ""
+        return translate_death_message(self.render.client.resources_manager, self.death_message)
 
     def _score_text(self) -> Text:
         marker = "{score}"
@@ -122,12 +122,10 @@ class DeathScreen(GUI):
         body_size = max(20, min(30, height // 22))
         score_size = max(18, min(26, height // 25))
         self._draw_centered(title, int(height * 0.23), (255, 255, 255), title_size)
-        self._draw_centered(
-            self.get_death_message_text(),
-            int(height * 0.35),
-            (255, 255, 255),
-            body_size,
-        )
+        if self.death_message:
+            self._draw_centered(
+                self.get_death_message_text(), int(height * 0.35), (255, 255, 255), body_size
+            )
         self._draw_centered(
             self._score_text(),
             int(height * 0.42),

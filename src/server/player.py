@@ -1,6 +1,7 @@
 # Commented and arranged by ChatGPT
 import math as _math
 import random as _random
+import struct
 from collections import deque
 
 from src.client.game_mode import SurvivalMode
@@ -15,6 +16,7 @@ from src.server.experience import (
     experience_to_next_level,
     total_experience_for_level,
 )
+from src.server.game_rules import game_rule_enabled
 from src.server.inventory import (
     Inventory,
     click_inventory_slot,
@@ -1064,6 +1066,7 @@ class Player(Entity):
         if (
             self.food_level >= self.NATURAL_REGEN_FOOD_LEVEL
             and self.health < self.max_health
+            and game_rule_enabled(self.world, "naturalRegeneration")
         ):
             healed = min(2.0, float(self.max_health) - float(self.health))
             self.health += healed
@@ -1247,12 +1250,15 @@ class Player(Entity):
             return
         if self.in_lava:
             self.fall_distance *= 0.5
-            return
-        fallen = previous_y - self.y
-        if fallen > 0:
-            self.fall_distance += fallen
-        if self.on_ground and not was_on_ground:
+        if self.on_ground:
             landing_distance = self.fall_distance
+            self.fall_distance = 0.0
+            if landing_distance <= 0.0:
+                return
+            # Entering water on the landing tick clears the accumulated fall.
+            self.in_fluid, _, _ = self._get_fluid_interaction()
+            if self.in_water:
+                return
             impact_velocity = self.motion.y
             # collision_check already applied the block's landing velocity before
             # gravity/drag; only fall effects remain after server simulation.
@@ -1263,7 +1269,11 @@ class Player(Entity):
                 self.teleport_to(self.x, self.y)
             elif self.motion.y > 0.0 and self.motion.y != impact_velocity:
                 self.sync_velocity()
-            self.fall_distance = 0.0
+        elif self.y < previous_y:
+            # Entity.updateFallState keeps the accumulated distance as a float.
+            self.fall_distance = struct.unpack("f", struct.pack(
+                "f", self.fall_distance + (previous_y - self.y)
+            ))[0]
 
     def _tick_survival_state(self) -> None:
         if getattr(self.gamemode, "name_id", "survival") != "survival":
@@ -1672,15 +1682,25 @@ class Player(Entity):
             "motion": {"x": self.motion.x, "y": self.motion.y},
         }
         if self.health <= 0:
+            packet["death_message"] = {}
             for container in tuple(self.open_inventory_containers.values()):
                 close = getattr(container, "close", None)
                 if callable(close):
                     close()
             death_score = max(0, int(self.score))
             if self.emit_death_effects():
-                self.drop_experience_on_death(sync=False)
-                self.score = 0
-            packet["death_message"] = self.get_death_message()
+                if not game_rule_enabled(self.world, "keepInventory"):
+                    self._drop_death_inventory()
+                    self.drop_experience_on_death(sync=False)
+                    self.score = 0
+                    self.sync_inventory()
+                if game_rule_enabled(self.world, "showDeathMessages"):
+                    death_message = self.get_death_message()
+                    packet["death_message"] = death_message
+                    for recipient in tuple(server.players):
+                        server.send_client_socket(recipient, {
+                            "__class__": "DeathMessage", "message": death_message,
+                        }, "Forward")
             packet["score"] = death_score
         server.send_client_socket(self, packet, "Forward")
         if self.health <= 0:
@@ -1692,6 +1712,15 @@ class Player(Entity):
                 int(self.x), int(self.y), getattr(self, "z", 0)
             ):
                 server.send_client_socket(other, self, "EntityUpdate")
+
+    def _drop_death_inventory(self) -> None:
+        for inventory in (self.inventory, self.crafting_grid, self.equipment):
+            slots = inventory if isinstance(inventory, dict) else range(len(inventory))
+            for slot in slots:
+                self.drop_item_stack(inventory[slot], speed=0.1, pickup_delay=40)
+                inventory[slot] = EmptyItemStack()
+        self.drop_item_stack(self.cursor_stack, speed=0.1, pickup_delay=40)
+        self.cursor_stack = EmptyItemStack()
 
     def _click_inventory(self, slot: int, button: int) -> None:
         self._click_container(self.inventory, slot, button)
@@ -2447,7 +2476,7 @@ class Player(Entity):
                 "regions": list(range(center - server.view_distance, center + server.view_distance + 1)),
             }, "Forward")
             server.send_client_socket(self, self.world.get_weather_packet(), "Forward")
-            server.send_client_socket(self, {"__class__": "TimeUpdate", "time": self.world.world_time}, "Forward")
+            server.send_client_socket(self, self.world.get_time_packet(), "Forward")
             for observer in tuple(server.players):
                 if observer is not self and observer.world is self.world and observer.is_loading_position(int(x), int(y), self.z):
                     server.send_client_socket(observer, self, "EntitySpawn")
@@ -2456,6 +2485,8 @@ class Player(Entity):
         self.fall_distance = 0.0
         self.jump_ticks = 0
         self.jumping = False
+        self.wall_jumps_used = 0
+        self.jump_input_held = False
         self._movement_inputs.clear()
         self.clear_breaking()
         self.clear_eating()
