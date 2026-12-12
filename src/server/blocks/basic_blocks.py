@@ -603,6 +603,7 @@ class OXEYE_DAISY(Plant):
 
 @register_block
 class DIAMOND_BLOCK(Block):
+    step_sound_pitch = 1.5
     block_id = "diamond_block"
     name = "tile.blockDiamond.name"
     _texture_path = "blocks.diamond_block"
@@ -782,6 +783,7 @@ class RED_SANDSTONE_STAIRS(SANDSTONE_STAIRS):
 
 @register_block
 class MYCELIUM(Block):
+    step_sound = "step.grass"
     drops = (BlockDrop(materials.DIRT),)
     silk_harvest = True
     block_id = "mycelium"
@@ -791,6 +793,7 @@ class MYCELIUM(Block):
 
 @register_block
 class MUSHROOM_STEM(Block):
+    step_sound = "step.wood"
     silk_harvest = True
 
     def get_drop_stacks(self, fortune=0):
@@ -804,6 +807,7 @@ class MUSHROOM_STEM(Block):
 
 @register_block
 class RED_MUSHROOM_BLOCK(Block):
+    step_sound = "step.wood"
     silk_harvest = True
 
     def get_drop_stacks(self, fortune=0):
@@ -817,6 +821,7 @@ class RED_MUSHROOM_BLOCK(Block):
 
 @register_block
 class BROWN_MUSHROOM_BLOCK(Block):
+    step_sound = "step.wood"
     silk_harvest = True
 
     def get_drop_stacks(self, fortune=0):
@@ -1077,6 +1082,7 @@ class BRICKS(Block):
 
 @register_block
 class BOOKSHELF(Block):
+    step_sound = "step.wood"
     silk_harvest = True
     block_id = "bookshelf"
     name = "tile.bookshelf.name"
@@ -1088,6 +1094,7 @@ class BOOKSHELF(Block):
 
 @register_block
 class IRON_BLOCK(Block):
+    step_sound_pitch = 1.5
     block_id = "iron_block"
     name = "tile.blockIron.name"
     _texture_path = "blocks.iron_block"
@@ -1109,6 +1116,7 @@ class END_STONE(Block):
 
 @register_block
 class HAY_BLOCK(Block):
+    step_sound = "step.grass"
     block_id = "hay_block"
     name = "tile.hayBlock.name"
     _texture_path = "blocks.hay_block_side"
@@ -1230,6 +1238,7 @@ class CHISELED_STONE_BRICKS(Block):
 
 @register_block
 class LADDER(Block):
+    step_sound = "step.ladder"
     block_id = "ladder"
     name = "tile.ladder.name"
     _texture_path = "blocks.ladder"
@@ -1243,6 +1252,7 @@ class LADDER(Block):
 
 @register_block
 class SOUL_SAND(Block):
+    step_sound = "step.sand"
     block_id = "soul_sand"
     name = "tile.hellsand.name"
     _texture_path = "blocks.soul_sand"

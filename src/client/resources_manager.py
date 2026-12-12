@@ -636,6 +636,9 @@ class ResourcesManager:
         if sound_path.startswith("rasterracraft:"):
             full_path = f"assets/rasterracraft/sounds/{sound_path.split(':', 1)[1]}.ogg"
 
+        if sound_path.startswith(("step/cloth", "step/snow")) and not os.path.exists(full_path):
+            full_path = f"assets/minecraft/sounds/dig/{sound_path.split('/', 1)[1]}.ogg"
+
         if not os.path.exists(full_path):
             print(f"Sound file not found: {full_path}")
             return

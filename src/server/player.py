@@ -107,8 +107,11 @@ class Player(Entity):
 
         self.breaking_target: tuple[int, int, int, str] | None = None
         self.break_progress = 0.0
+        self._breaking_ticks = 0
         self._breaking_tool_key = None
         self._last_break_action_tick = -10_000
+        self._step_distance = 0.0
+        self._next_step_distance = 1
         self.eating = False
         self._eating_slot: int | None = None
         self._eating_material_id: str | None = None
@@ -599,6 +602,7 @@ class Player(Entity):
         old_target = self.breaking_target
         self.breaking_target = None
         self.break_progress = 0.0
+        self._breaking_ticks = 0
         self._breaking_tool_key = None
         if notify and old_target is not None:
             self._send_break_progress(old_target, 0.0, False)
@@ -707,7 +711,23 @@ class Player(Entity):
             self.clear_breaking()
             return
 
-        self.break_progress = min(1.0, self.break_progress + self._destroy_delta(block))
+        destroy_delta = self._destroy_delta(block)
+        if (
+            self.gamemode.name_id == "survival"
+            and self.break_progress < 1.0
+            and 0.0 < destroy_delta < 1.0
+        ):
+            if self._breaking_ticks % 4 == 0:
+                # Vanilla plays ongoing hits for the miner alone.
+                self.world.server.send_client_socket(self, {
+                    "__class__": "SoundEffect",
+                    "sound_id": block.get_step_sound(),
+                    "x": x + 0.5, "y": y + 0.5, "z": z,
+                    "volume": (block.step_sound_volume + 1.0) / 8.0,
+                    "pitch": block.step_sound_pitch * 0.5,
+                }, "Forward")
+            self._breaking_ticks += 1
+        self.break_progress = min(1.0, self.break_progress + destroy_delta)
         self._send_break_progress(target, self.break_progress, True)
 
     def finish_breaking(self, x: int, y: int, z: int) -> bool:
@@ -1228,10 +1248,43 @@ class Player(Entity):
         self.clear_eating()
         self.sync_inventory()
 
+    def _play_movement_step(self, horizontal_distance: float, vertical_distance: float) -> None:
+        if self.flying or self.in_fluid or (self.on_ground and self.sneaking):
+            return
+        climbable = self.get_climbable_block()
+        if climbable is None and not self.on_ground:
+            return
+        distance = horizontal_distance
+        if climbable is not None:
+            distance = _math.hypot(distance, vertical_distance)
+        if distance <= 0.0:
+            return
+        self._step_distance += distance * 0.6
+        if self._step_distance <= self._next_step_distance:
+            return
+
+        block = climbable
+        if block is None:
+            support = self._supporting_block_position(prefer_center=True)
+            if support is None:
+                return
+            x, y, z = support
+            block = self._get_block_at(x, y, z)
+            snow = self._get_block_at(x, y + 1, z)
+            if getattr(snow, "block_id", None) == "snow":
+                block = snow
+        self._next_step_distance = int(self._step_distance) + 1
+        self.world.server.broadcast_sound(
+            block.get_step_sound(), self.x, self.y, getattr(self, "z", 0),
+            volume=block.step_sound_volume * 0.15,
+            pitch=block.step_sound_pitch, world=self.world,
+        )
+
     def record_server_movement(
         self, previous_y: float, was_on_ground: bool, horizontal_distance: float
     ) -> None:
         distance = max(0.0, float(horizontal_distance))
+        self._play_movement_step(distance, self.y - previous_y)
         if self.in_fluid:
             swim_distance = _math.hypot(distance, float(self.y) - float(previous_y))
             self.add_exhaustion(swim_distance * 0.01)
@@ -2449,6 +2502,8 @@ class Player(Entity):
             self.stop_sleeping(reposition=False, sync=False)
         self.x = x
         self.y = y
+        self._step_distance = 0.0
+        self._next_step_distance = 1
         if world:
             self.world = world
         if previous_world is not self.world:

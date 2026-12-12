@@ -60,6 +60,7 @@ class ENCHANTING_TABLE(WorkstationBlockMixin, Block):
 
 @register_block
 class ANVIL(WorkstationBlockMixin, GravityBlock):
+    step_sound_volume = 0.3
     block_id = "anvil"
     workstation_kind = "anvil"
     name = "tile.anvil.name"

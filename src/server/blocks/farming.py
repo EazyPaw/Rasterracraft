@@ -174,6 +174,7 @@ class DIRT(TillableBlockMixin, Block):
 
 @register_block
 class GRASS_BLOCK(TillableBlockMixin, Block):
+    step_sound = "step.grass"
     silk_harvest = True
     block_id = "grass_block"
     name = "tile.grass.name"

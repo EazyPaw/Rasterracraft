@@ -97,6 +97,9 @@ class Block(ABC):
     required_tool_tier = "wood"
     break_sound = "dig.stone"
     place_sound = None  # 放置时播放的音效，默认 None 与 break_sound 一样
+    step_sound = None
+    step_sound_volume = 1.0
+    step_sound_pitch = 1.0
     breakable = True
     light_attenuation = 5
     light_source = 0
@@ -118,6 +121,15 @@ class Block(ABC):
     def get_place_sound(self):
         """Return the effective placement sound without creating NBT state."""
         return self.place_sound or self.break_sound
+
+    def get_step_sound(self) -> str:
+        if self.step_sound is not None:
+            return self.step_sound
+        if self.break_sound in (
+            "dig.cloth", "dig.grass", "dig.gravel", "dig.sand", "dig.snow", "dig.wood",
+        ):
+            return "step." + self.break_sound[4:]
+        return "step.stone"
 
     def can_player_break(self, creative: bool = False) -> bool:
         if self.block_id == "air" or getattr(self, "is_fluid", False):
