@@ -766,7 +766,7 @@ class Player(Entity):
 
         mined_block = block
         self.clear_breaking(notify=False)
-        world.break_block(x, y, z, tool=held_stack)
+        world.break_block(x, y, z, tool=held_stack, creative=self.gamemode.name_id == "creative")
         if self.apply_item_event(held_stack, "on_mined_block", mined_block):
             self._broadcast_action_state()
         self.add_exhaustion(0.005)
@@ -1333,11 +1333,9 @@ class Player(Entity):
             self._movement_inputs.clear()
             return
         if self._movement_inputs:
-            from src.server.server_packets import _simulate_player_input
+            from src.server.server_packets import process_player_inputs
 
-            controls = self._movement_inputs.popleft()
-            if self.health > 0 and not self.sleeping and not self.is_awaiting_teleport_confirmation:
-                _simulate_player_input(controls, self)
+            process_player_inputs(self)
         self.tick_nether_portal()
         self.tick_end_portal()
         if self.portal_cooldown > 0:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import heapq
+import ipaddress
 import itertools
 import logging
 import math
@@ -145,9 +146,12 @@ class Server:
         def __init__(self, server):
             self.server = server
             self.running = True
-            self.server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.server_sock.bind(("0.0.0.0", 14525))
-            self.server_sock.listen(5)
+            if socket.has_dualstack_ipv6():
+                self.server_sock = socket.create_server(
+                    ("::", 14525), family=socket.AF_INET6, backlog=5, dualstack_ipv6=True
+                )
+            else:
+                self.server_sock = socket.create_server(("0.0.0.0", 14525), backlog=5)
             self.connections: dict[Player, tuple[socket.socket, Any]] = {}
             self.send_locks: dict[Player, threading.Lock] = {}
             self.packet_senders: dict[Player, PacketSender] = {}
@@ -168,6 +172,11 @@ class Server:
                     if self.running:
                         logging.error("Socket server accept failed")
                     break
+
+                if client_sock.family == socket.AF_INET6:
+                    ipv4 = ipaddress.IPv6Address(client_addr[0]).ipv4_mapped
+                    if ipv4 is not None:
+                        client_addr = (str(ipv4), client_addr[1])
 
                 try:
                     rejection_reason = self.server.check_player_connection(

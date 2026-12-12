@@ -12,6 +12,7 @@ from .barriers import FENCES, WALLS
 from .gravity import GravityBlock
 from .plants import Plant
 from .shaped_blocks import SLABS, STAIRS
+from .ores import Ore
 from .trees import Leaves, Log
 
 
@@ -35,6 +36,7 @@ class AIR(Block):
 
 @register_block
 class STONE(Block):
+    silk_harvest = True
     block_id = "stone"
     name = "tile.stone.stone.name"
     _texture_path = "blocks.stone"
@@ -252,6 +254,7 @@ class COBBLESTONE_WALL(WALLS):
 
 @register_block
 class GLASS(Block):
+    silk_harvest = True
     block_id = "glass"
     name = "tile.glass.name"
     _texture_path = "blocks.glass"
@@ -403,7 +406,16 @@ class RED_SANDSTONE(Block):
 
 @register_block
 class GRAVEL(GravityBlock):
+    silk_harvest = True
     block_id = "gravel"
+
+    def get_drop_stacks(self, fortune=0):
+        from src.server.item_class import ItemStack
+
+        if random.randrange(10 - min(fortune, 3) * 3) == 0:
+            return [ItemStack(materials.FLINT())]
+        return super().get_drop_stacks()
+
     name = "tile.gravel.name"
     _texture_path = "blocks.gravel"
     break_sound = "dig.gravel"
@@ -413,6 +425,8 @@ class GRAVEL(GravityBlock):
 
 @register_block
 class CLAY(Block):
+    drops = (BlockDrop(materials.CLAY_BALL, 4),)
+    silk_harvest = True
     block_id = "clay"
     name = "tile.clay.name"
     _texture_path = "blocks.clay"
@@ -433,6 +447,9 @@ class HARDENED_CLAY(Block):
 
 @register_block
 class SNOW_BLOCK(Block):
+    requires_correct_tool = True
+    silk_harvest = True
+    drops = (BlockDrop(materials.SNOWBALL, 4),)
     block_id = "snow_block"
     name = "tile.snow.name"
     _texture_path = "blocks.snow"
@@ -443,7 +460,9 @@ class SNOW_BLOCK(Block):
 
 @register_block
 class ICE(Block):
+    silk_harvest = True
     block_id = "ice"
+    drops = ()
     name = "tile.ice.name"
     _texture_path = "blocks.ice"
     break_sound = "dig.glass"
@@ -454,6 +473,8 @@ class ICE(Block):
 
 @register_block
 class DEAD_BUSH(Plant):
+    shears_harvest = True
+    drops = ()
     block_id = "dead_bush"
     name = "tile.deadbush.name"
     _texture_path = "blocks.deadbush"
@@ -480,7 +501,7 @@ class RED_MUSHROOM(Plant):
 
 
 @register_block
-class COAL_ORE(Block):
+class COAL_ORE(Ore):
     block_id = "coal_ore"
     name = "tile.oreCoal.name"
     _texture_path = "blocks.coal_ore"
@@ -491,7 +512,7 @@ class COAL_ORE(Block):
 
 
 @register_block
-class IRON_ORE(Block):
+class IRON_ORE(Ore):
     block_id = "iron_ore"
     name = "tile.oreIron.name"
     _texture_path = "blocks.iron_ore"
@@ -502,7 +523,7 @@ class IRON_ORE(Block):
 
 
 @register_block
-class GOLD_ORE(Block):
+class GOLD_ORE(Ore):
     block_id = "gold_ore"
     name = "tile.oreGold.name"
     _texture_path = "blocks.gold_ore"
@@ -513,7 +534,7 @@ class GOLD_ORE(Block):
 
 
 @register_block
-class DIAMOND_ORE(Block):
+class DIAMOND_ORE(Ore):
     block_id = "diamond_ore"
     name = "tile.oreDiamond.name"
     _texture_path = "blocks.diamond_ore"
@@ -525,7 +546,8 @@ class DIAMOND_ORE(Block):
 
 
 @register_block
-class EMERALD_ORE(Block):
+class EMERALD_ORE(Ore):
+    drops = (BlockDrop(materials.EMERALD),)
     block_id = "emerald_ore"
     name = "tile.oreEmerald.name"
     _texture_path = "blocks.emerald_ore"
@@ -537,6 +559,7 @@ class EMERALD_ORE(Block):
 
 @register_block
 class MELON(Block):
+    silk_harvest = True
     block_id = "melon"
     name = "tile.melon.name"
     _texture_path = "blocks.melon_side"
@@ -544,10 +567,10 @@ class MELON(Block):
     break_sound = "dig.wood"
     preferred_tool = "axe"
 
-    def get_drops(self, material):
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
 
-        return [ItemStack(materials.MELON_SLICE(), random.randint(3, 7))]
+        return [ItemStack(materials.MELON_SLICE(), min(9, random.randint(3, 7) + random.randint(0, fortune)))]
 
 
 @register_block
@@ -759,6 +782,8 @@ class RED_SANDSTONE_STAIRS(SANDSTONE_STAIRS):
 
 @register_block
 class MYCELIUM(Block):
+    drops = (BlockDrop(materials.DIRT),)
+    silk_harvest = True
     block_id = "mycelium"
     name = "tile.mycel.name"
     _texture_path = "blocks.mycelium_side"
@@ -766,6 +791,12 @@ class MYCELIUM(Block):
 
 @register_block
 class MUSHROOM_STEM(Block):
+    silk_harvest = True
+
+    def get_drop_stacks(self, fortune=0):
+        amount = max(0, random.randrange(10) - 7)
+        return [BlockDrop(materials.BROWN_MUSHROOM, amount).create_stack()] if amount else []
+
     block_id = "mushroom_stem"
     name = "tile.mushroom.name"
     _texture_path = "blocks.mushroom_block_skin_stem"
@@ -773,6 +804,12 @@ class MUSHROOM_STEM(Block):
 
 @register_block
 class RED_MUSHROOM_BLOCK(Block):
+    silk_harvest = True
+
+    def get_drop_stacks(self, fortune=0):
+        amount = max(0, random.randrange(10) - 7)
+        return [BlockDrop(materials.RED_MUSHROOM, amount).create_stack()] if amount else []
+
     block_id = "red_mushroom_block"
     name = "tile.mushroom.name"
     _texture_path = "blocks.mushroom_block_skin_red"
@@ -780,6 +817,12 @@ class RED_MUSHROOM_BLOCK(Block):
 
 @register_block
 class BROWN_MUSHROOM_BLOCK(Block):
+    silk_harvest = True
+
+    def get_drop_stacks(self, fortune=0):
+        amount = max(0, random.randrange(10) - 7)
+        return [BlockDrop(materials.BROWN_MUSHROOM, amount).create_stack()] if amount else []
+
     block_id = "brown_mushroom_block"
     name = "tile.mushroom.name"
     _texture_path = "blocks.mushroom_block_skin_brown"
@@ -797,6 +840,7 @@ class WHITE_WOOL(ColoredWool):
 
 
 class ColoredStainedGlass(Block):
+    silk_harvest = True
     break_sound = "dig.glass"
     hardness = 0.3
     light_attenuation = 1
@@ -1033,6 +1077,7 @@ class BRICKS(Block):
 
 @register_block
 class BOOKSHELF(Block):
+    silk_harvest = True
     block_id = "bookshelf"
     name = "tile.bookshelf.name"
     _texture_path = "blocks.bookshelf"

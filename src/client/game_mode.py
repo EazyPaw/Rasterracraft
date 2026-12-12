@@ -1,5 +1,6 @@
 # Commented and arranged by ChatGPT
 import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from src.client.GUI.chat import ChatGUI
@@ -77,6 +78,7 @@ class GameMode(ABC):
                     "z": int(location.z),
                 }
             )
+            packet.update(self._block_selection_input())
             get_context = getattr(
                 self.player.client.render, "get_placement_context", None
             )
@@ -160,14 +162,26 @@ class GameMode(ABC):
         if not self.player.client.sent_packet(packet) and prediction_id is not None:
             world.finish_block_prediction(prediction_id)
 
+    def _block_selection_input(self):
+        render = getattr(self.player.client, "render", None)
+        cursor = getattr(render, "hovered_cursor", None)
+        if cursor is None:
+            return {}
+        return {
+            "selection": {"cursor": list(cursor), "fore_place": self.player.fore_place}
+        }
+
     def _finish_local_break(self, x, y, z):
         world = self.player.client.client_world
-        prediction_id = world.predict_break(x, y, z)
-        self._send_block_action(
-            {"__class__": "BreakBlock", "x": x, "y": y, "z": z},
-            world,
-            prediction_id,
-        )
+        packet = {
+            "__class__": "BreakBlock", "x": x, "y": y, "z": z,
+            **self._block_selection_input(),
+        }
+        with getattr(self.player, "_movement_lock", nullcontext()):
+            prediction_id = world.predict_break(
+                x, y, z, movement_sequence=getattr(self.player, "_movement_sequence", 0)
+            )
+        self._send_block_action(packet, world, prediction_id)
 
     def _can_locally_draw_bow(self) -> bool:
         try:
@@ -356,6 +370,7 @@ class CreativeMode(GameMode):
                     "x": location.x,
                     "y": location.y,
                     "z": location.z,
+                    **self._block_selection_input(),
                 }
             )
             self._finish_local_break(location.x, location.y, location.z)
@@ -364,38 +379,13 @@ class CreativeMode(GameMode):
         super().right_click_on_block(block)
 
     def get_choosing_block(self):
-        block_x, block_y = self.player.client.render.get_hovered_block_position()
-        if block_x is None or block_y is None:
-            self.player.choosing_block = None
+        render = self.player.client.render
+        render.get_hovered_block_position()
+        self.player.choosing_block = getattr(render, "hovered_block", None)
+        if self.player.choosing_block is None or isinstance(self.player.choosing_block, AIR):
             reset = getattr(self, "reset_breaking", None)
             if callable(reset):
                 reset(notify_server=True)
-            return
-        if self.player.fore_place:
-            foreground = self.player.client.client_world.get_block(block_x, block_y, 0)
-            if getattr(foreground, "solid", False):
-                self.player.choosing_block = foreground
-                return
-            background = self.player.client.client_world.get_block(block_x, block_y, 1)
-            if getattr(background, "solid", False):
-                self.player.choosing_block = background
-                return
-            if not isinstance(foreground, AIR):
-                self.player.choosing_block = foreground
-                return
-            self.player.choosing_block = foreground
-            return
-        for z in [0, 1]:
-            if not isinstance(
-                self.player.client.client_world.get_block(block_x, block_y, z), AIR
-            ):
-                self.player.choosing_block = self.player.client.client_world.get_block(
-                    block_x, block_y, z
-                )
-                return
-        self.player.choosing_block = self.player.client.client_world.get_block(
-            block_x, block_y, 1
-        )
 
     def mouse_wheel(self, direction):
         # 物品名称必须在渲染循环中持续绘制；直接在事件处理阶段调用
@@ -552,6 +542,7 @@ class SurvivalMode(GameMode):
                     "x": target.location.x,
                     "y": target.location.y,
                     "z": target.location.z,
+                    **self._block_selection_input(),
                 }
             )
             self._publish_local_break_progress()

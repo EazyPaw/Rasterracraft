@@ -65,6 +65,7 @@ class ClientWorld:
         self._block_predictions: dict[
             str, tuple[float, tuple[tuple[int, int, int], ...]]
         ] = {}
+        self._break_prediction_sequences: dict[str, int] = {}
         self.entities: dict[str, ClientEntity] = {}
         self._entities_lock = threading.RLock()
         self._break_progress: dict[str, dict[str, Any]] = {}
@@ -656,6 +657,7 @@ class ClientWorld:
 
     def finish_block_prediction(self, prediction_id: str) -> None:
         with self._chunk_state_lock:
+            self._break_prediction_sequences.pop(prediction_id, None)
             request = self._block_predictions.pop(prediction_id, None)
             if request is None:
                 return
@@ -683,7 +685,14 @@ class ClientWorld:
             if position[0] // 16 == rx:
                 self._show_block(position, self._pending_blocks.pop(position).server_block)
 
-    def predict_break(self, x: int, y: int, z: int) -> str | None:
+    def movement_predates_pending_break(self, sequence: int) -> bool:
+        with self._chunk_state_lock:
+            return any(sequence <= before_break
+                       for before_break in self._break_prediction_sequences.values())
+
+    def predict_break(
+        self, x: int, y: int, z: int, *, movement_sequence: int = 0
+    ) -> str | None:
         with self._chunk_state_lock:
             block = self.get_block(x, y, z)
             if isinstance(block, AIR):
@@ -704,6 +713,8 @@ class ClientWorld:
                 location = counterpart.location
                 changes[(int(location.x), int(location.y), int(location.z))] = AIR()
             prediction_id = self.predict_blocks(changes)
+            if prediction_id is not None and any(pos[2] == 0 for pos in changes):
+                self._break_prediction_sequences[prediction_id] = movement_sequence
         if prediction_id is not None:
             self.play_sound(block.break_sound, x, y, z)
         return prediction_id

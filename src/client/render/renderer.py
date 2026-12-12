@@ -26,7 +26,9 @@ from src.client.camera import Camera
 from src.client.status_effect_shader import StatusEffectShader
 from src.server.biome import get_biome_by_id
 from src.server.block_class import PlacementContext
-from src.server.targeting import pick_entity, player_eye
+from src.server.targeting import (
+    block_placement_context, pick_entity, pick_hovered_block, player_eye,
+)
 from src.server.text import (
     Text,
     darken_text_color,
@@ -151,7 +153,9 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         # ---- 鼠标与交互 ----
         self.mouse_x: int = 0
         self.mouse_y: int = 0
-        self.choosing_position: tuple[int, int] = (0, 0)
+        self.choosing_position: tuple[int | None, int | None] = (None, None)
+        self.hovered_block = None
+        self.hovered_cursor: tuple[float, float] | None = None
 
         # ---- 字体 ----
         self.font_path: str = "assets\\minecraft\\font\\Minecraft_AE.ttf"
@@ -1566,132 +1570,77 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         return min(candidates, key=lambda item: item[0])[1]
 
     def get_hovered_block_position(self) -> tuple[int | None, int | None]:
-        """获取鼠标当前悬停的方块世界坐标。
-
-                使用逆投影将屏幕坐标转换为世界坐标，并检查交互距离。
-
-        :return: (block_x, block_y) 或 (None, None)（超出交互范围时）
-
-        """
-        world_x, world_y = self.get_mouse_world_position()
-
-        block_x = _math.floor(world_x)
-        block_y = _math.floor(world_y)
-
-        # 距离检查：鼠标引导模式下主玩家不再位于屏幕正中。
+        """Update the projected cursor position and its block target."""
+        cursor = self.get_mouse_world_position()
+        player = self.client.client_player
         player_screen_x, player_screen_y = self.camera.get_player_screen_center(
             (self.SCREEN_WIDTH, self.SCREEN_HEIGHT), self.block_size
         )
-        distance = (
-            _math.sqrt(
-                (self._world_mouse_x - player_screen_x) ** 2
-                + (self._world_mouse_y - player_screen_y) ** 2
-            )
-            / self.block_size
-        )
-
-        if distance > self.client.client_player.block_interaction_range:
+        distance = _math.hypot(
+            self._world_mouse_x - player_screen_x,
+            self._world_mouse_y - player_screen_y,
+        ) / self.block_size
+        self.hovered_block = None
+        self.hovered_cursor = None
+        if distance > player.block_interaction_range:
             self.choosing_position = (None, None)
-            self.client.client_player.choosing_block = None
-            return None, None
+            return self.choosing_position
 
-        self.choosing_position = (block_x, block_y)
-        return block_x, block_y
-
-    @staticmethod
-    def _ray_hit_face(
-        origin: tuple[float, float], direction: tuple[float, float], location
-    ) -> str | None:
-        """返回射线进入方块矩形时首先穿过的面。"""
-        ox, oy = origin
-        dx, dy = direction
-        x0, x1 = location.x, location.x + 1
-        y0, y1 = location.y, location.y + 1
-        epsilon = 1e-8
-        candidates = []
-
-        def add_candidate(t, face, coordinate, low, high):
-            if t <= epsilon:
-                return
-            other = coordinate(t)
-            if low - epsilon <= other <= high + epsilon:
-                candidates.append((t, face))
-
-        if dx > epsilon:
-            add_candidate((x0 - ox) / dx, "left", lambda t: oy + dy * t, y0, y1)
-        elif dx < -epsilon:
-            add_candidate((x1 - ox) / dx, "right", lambda t: oy + dy * t, y0, y1)
-        if dy > epsilon:
-            add_candidate((y0 - oy) / dy, "bottom", lambda t: ox + dx * t, x0, x1)
-        elif dy < -epsilon:
-            add_candidate((y1 - oy) / dy, "top", lambda t: ox + dx * t, x0, x1)
-        return min(candidates, default=(0, None))[1]
+        x, y = map(_math.floor, cursor)
+        self.choosing_position = (x, y)
+        picked = pick_hovered_block(self.client_world, cursor, player.fore_place)
+        if picked is not None:
+            self.hovered_block = picked[0]
+            self.hovered_cursor = cursor
+        return self.choosing_position
 
     def get_placement_context(self, target, player=None) -> PlacementContext | None:
-        """从玩家视线构造可复用的定向放置上下文。"""
         location = getattr(target, "location", None)
-        if location is None:
+        player = player or self.client.client_player
+        if location is None or player is None:
             return None
-        player = player or getattr(self.client, "client_player", None)
-        if player is None:
-            return None
-        mouse_world = self.get_mouse_world_position()
-        eye = (
-            player.x + getattr(player, "width", 0.3) * 0.5,
-            player.y + getattr(player, "height", 1.8) * 0.9,
-        )
-        direction = (mouse_world[0] - eye[0], mouse_world[1] - eye[1])
-        if abs(direction[0]) < 1e-8 and abs(direction[1]) < 1e-8:
-            return None
-        hit_face = self._ray_hit_face(eye, direction, location)
-        return PlacementContext(
-            hit_face=hit_face,
-            ray_origin=eye,
-            ray_direction=direction,
-            # 命中层始终属于被点击方块；是否优先放到前景层由
-            # fore_place 单独表达，不能把背景射线伪装成前景射线。
-            target_z=int(location.z),
-            fore_place=bool(getattr(player, "fore_place", False)),
+        cursor = getattr(self, "hovered_cursor", None) or self.get_mouse_world_position()
+        return block_placement_context(
+            target, (location.x, location.y, location.z), player, cursor, player.fore_place
         )
 
     def draw_hovered_block_outline(self) -> None:
-        """绘制鼠标悬停方块的黑色边框高亮。"""
-        block_x, block_y = self.get_hovered_block_position()
-        if block_x is None or block_y is None:
+        """Draw the outline of the same shape used for picking."""
+        x, y = self.get_hovered_block_position()
+        block = self.hovered_block
+        if block is None:
             return
+        shape = block.get_selection_box()
 
-        # 世界坐标 → 屏幕坐标
-        screen_x = (
-            block_x - self.camera.x - 0.5
-        ) * self.block_size + self.SCREEN_WIDTH // 2
-        # 方块占据世界坐标 [block_y, block_y+1]，用 block_y+1 定位顶部
-        screen_y = self.SCREEN_HEIGHT - (
-            ((block_y + 1) - self.camera.y + 0.5) * self.block_size
-            + self.SCREEN_HEIGHT // 2
-        )
+        def project(point):
+            return self.trans_world_location((x + point[0], y + point[1]))
 
-        outline_rect = pygame.Rect(screen_x, screen_y, self.block_size, self.block_size)
-
-        if getattr(self.client.client_player, "fore_place", False):
-            temp_surf = pygame.Surface(
-                (outline_rect.width, outline_rect.height), pygame.SRCALPHA
+        if self.client.client_player.fore_place:
+            left, top = project((shape.min_x, shape.max_y))
+            right, bottom = project((shape.max_x, shape.min_y))
+            left, top, right, bottom = map(round, (left, top, right, bottom))
+            tint = pygame.Surface(
+                (max(1, right - left), max(1, bottom - top)), pygame.SRCALPHA
             )
-            temp_surf.fill((255, 255, 255, 20))
-            self.screen.blit(temp_surf, (outline_rect.x, outline_rect.y))
-        if not any(
-            getattr(self.client_world.get_block(block_x, block_y, z), "solid", False)
-            for z in (0, 1)
-        ):
+            for box in shape:
+                x0, y0 = map(round, project((box.min_x, box.max_y)))
+                x1, y1 = map(round, project((box.max_x, box.min_y)))
+                rect = pygame.Rect(
+                    x0 - left, y0 - top, max(1, x1 - x0), max(1, y1 - y0)
+                )
+                tint.fill((255, 255, 255, 20), rect)
+            self.screen.blit(tint, (left, top))
+
+        if block.block_id == "air":
+            left, top = project((0, 1))
+            outline = pygame.Rect(left, top, self.block_size, self.block_size)
             draw_dashed_rect(
-                self.screen,
-                (0, 0, 0),
-                outline_rect,
-                dash_length=8,
-                gap_length=4,
-                width=1,
+                self.screen, (0, 0, 0), outline, dash_length=8, gap_length=4, width=1
             )
             return
-        pygame.draw.rect(self.screen, (0, 0, 0), outline_rect, 1)
+
+        for start, end in shape.outline_segments():
+            pygame.draw.line(self.screen, (0, 0, 0), project(start), project(end))
 
     def _structure_screen_rect(
         self, bounds: tuple[int, int, int, int]

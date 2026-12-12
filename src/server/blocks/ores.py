@@ -6,8 +6,20 @@ from src.server.block_class import Block, BlockDrop
 from . import register_block
 
 
+class Ore(Block):
+    silk_harvest = True
+
+    def get_drop_stacks(self, fortune=0):
+        stacks = super().get_drop_stacks()
+        if fortune and self.drops:
+            multiplier = max(1, random.randrange(fortune + 2))
+            for stack in stacks:
+                stack.amount *= multiplier
+        return stacks
+
+
 @register_block
-class LAPIS_ORE(Block):
+class LAPIS_ORE(Ore):
     block_id = "lapis_ore"
     name = "tile.oreLapis.name"
     _texture_path = "blocks.lapis_ore"
@@ -16,15 +28,15 @@ class LAPIS_ORE(Block):
     requires_correct_tool = True
     required_tool_tier = "stone"
 
-    def get_drops(self, material):
-        if not self.can_harvest(material):
-            return []
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
-        return [ItemStack(materials.LAPIS_LAZULI(), random.randint(4, 8))]
+
+        multiplier = max(1, random.randrange(fortune + 2)) if fortune else 1
+        return [ItemStack(materials.LAPIS_LAZULI(), random.randint(4, 8) * multiplier)]
 
 
 @register_block
-class REDSTONE_ORE(Block):
+class REDSTONE_ORE(Ore):
     block_id = "redstone_ore"
     name = "tile.oreRedstone.name"
     _texture_path = "blocks.redstone_ore"
@@ -33,15 +45,13 @@ class REDSTONE_ORE(Block):
     requires_correct_tool = True
     required_tool_tier = "iron"
 
-    def get_drops(self, material):
-        if not self.can_harvest(material):
-            return []
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
-        return [ItemStack(materials.REDSTONE(), random.randint(4, 5))]
+        return [ItemStack(materials.REDSTONE(), random.randint(4, 5) + (random.randrange(fortune + 1) if fortune else 0))]
 
 
 @register_block
-class NETHER_QUARTZ_ORE(Block):
+class NETHER_QUARTZ_ORE(Ore):
     block_id = "nether_quartz_ore"
     name = "tile.netherquartz.name"
     _texture_path = "blocks.quartz_ore"
@@ -50,5 +60,5 @@ class NETHER_QUARTZ_ORE(Block):
     requires_correct_tool = True
     drops = (BlockDrop(materials.QUARTZ),)
 
-    def get_experience(self, material):
-        return random.randint(2, 5) if self.can_harvest(material) else 0
+    def get_explosion_experience(self):
+        return random.randint(2, 5)

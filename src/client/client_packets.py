@@ -153,6 +153,10 @@ def _handle_player_movement_state(packet: dict, client: "Client") -> None:
     if player is not None:
         # Replay and local prediction both mutate the same player physics state.
         with player._movement_lock:
+            # Replaying pre-break inputs on predicted air advances the player
+            # too soon. The server sends the break result before later states.
+            if client.client_world.movement_predates_pending_break(packet["sequence"]):
+                return
             player.reconcile_movement(packet)
 
 

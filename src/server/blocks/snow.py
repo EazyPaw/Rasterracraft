@@ -20,6 +20,17 @@ class SNOW(BottomSupport):
     hardness = 0.1
     preferred_tool = "shovel"
 
+    requires_correct_tool = True
+    drops = ()
+
+    def get_harvest_drops(self, tool, tool_stack):
+        from src.server.item_class import ItemStack
+        from src.server.materials import SNOWBALL
+
+        if not self.can_harvest(tool):
+            return [], 0
+        return [ItemStack(SNOWBALL(), self.layer + 1)], 0
+
     _texture_cache = {}
 
     def __init__(self, layer=1):
@@ -34,6 +45,9 @@ class SNOW(BottomSupport):
         if collision_height <= 0:
             return EMPTY
         return BlockCollisionBox.from_box(0, 0, 1, collision_height)
+
+    def get_selection_box(self) -> BlockCollisionBox:
+        return BlockCollisionBox.from_box(0, 0, 1, self.layer / 8)
 
     @client_method
     def get_texture(self, size, client):

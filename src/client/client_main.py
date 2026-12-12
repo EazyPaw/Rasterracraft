@@ -1,6 +1,7 @@
 # Commented and arranged by ChatGPT
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import socket
@@ -59,7 +60,7 @@ class Client:
         self.version = VERSION_LABEL
         self.trace_movement = "--trace-movement" in sys.argv
 
-        self.language = "en_us" # en_us zh_cn
+        self.language = "zh_cn" # en_us zh_cn
         self.fore_place_switch_mode = "hold"
         self.under_dev = True
         if '--notdev' in sys.argv:
@@ -142,10 +143,11 @@ class Client:
         return self.render.camera.toggle_mode()
 
     def _prepare_socket_transport(self):
-        self.client_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.client_sock: socket.socket | None = None
+        self._socket_lock = threading.Lock()
+        self._socket_stop = threading.Event()
         self._send_lock = threading.Lock()
         self.socket_connected = threading.Event()
-        self.socket_thread_running = True
         self.socket_thread = threading.Thread(
             target=self.start_socket, name="SocketThread"
         )
@@ -157,74 +159,85 @@ class Client:
         )
         self.server_thread.daemon = True
 
+    def _connect_socket(self, target, timeout, stop, lock):
+        addresses = socket.getaddrinfo(*target, type=socket.SOCK_STREAM)
+        last_error = OSError("No addresses found for server")
+        for family, kind, proto, _, address in addresses:
+            with lock:
+                if stop.is_set() or self.is_shutting_down:
+                    return None
+                try:
+                    connection = socket.socket(family, kind, proto)
+                except OSError as error:
+                    last_error = error
+                    continue
+                self.client_sock = connection
+            try:
+                connection.settimeout(timeout)
+                connection.connect(address)
+                connection.settimeout(None)
+            except OSError as error:
+                connection.close()
+                last_error = error
+            else:
+                return connection
+        raise last_error
+
     def start_socket(self):
-        # 本地子进程需要时间绑定端口；远程服务器直接尝试一次。
+        # 本地子进程需要时间绑定端口。
         max_retries = 10 if self.integrated_session else 1
-        retry_delay = 0.3
-        last_error = None
-        connected = False
+        timeout = None if self.integrated_session else 5.0
+        target = self.connection_target
+        stop, lock = self._socket_stop, self._socket_lock
+        connected = self.socket_connected
         for attempt in range(max_retries):
             try:
-                if not self.integrated_session:
-                    self.client_sock.settimeout(5.0)
-                self.client_sock.connect(self.connection_target)
-                if not self.integrated_session:
-                    self.client_sock.settimeout(None)
-                connected = True
+                connection = self._connect_socket(target, timeout, stop, lock)
                 break
-            except ConnectionRefusedError as e:
-                last_error = e
-                if attempt < max_retries - 1:
-                    time.sleep(retry_delay)
-                else:
-                    logging.error(
-                        "Could not connect to server %s:%s after retries",
-                        *self.connection_target,
-                    )
             except OSError as e:
-                last_error = e
-                if not self.socket_thread_running or self.is_shutting_down:
+                if stop.is_set() or self.is_shutting_down:
                     return
                 if attempt < max_retries - 1:
-                    time.sleep(retry_delay)
+                    if stop.wait(0.3):
+                        return
                 else:
-                    logging.error(
-                        "Could not connect to server %s:%s: %s",
-                        *self.connection_target,
-                        e,
+                    logging.error("Could not connect to server %r: %s", target, e)
+                    self.show_disconnect(
+                        "connect.failed", self._format_connection_error(e)
                     )
+                    return
 
-        if not connected:
-            if self.socket_thread_running and not self.is_shutting_down:
-                self.show_disconnect(
-                    "connect.failed", self._format_connection_error(last_error)
-                )
+        if connection is None or stop.is_set() or self.is_shutting_down:
             return
 
         try:
             self._send_client_hello()
         except (ConnectionError, OSError) as e:
             logging.error("Failed to send client identity: %s", e)
-            if self.socket_thread_running and not self.is_shutting_down:
+            if not stop.is_set() and not self.is_shutting_down:
                 self.show_disconnect(
                     "connect.failed", self._format_connection_error(e)
                 )
             return
 
-        logging.info("Connected to server %s:%s", *self.connection_target)
-        self.socket_connected.set()
-        while self.socket_thread_running:
+        with lock:
+            if stop.is_set():
+                return
+            connected.set()
+        logging.info("Connected to server %r", target)
+        while not stop.is_set():
             try:
-                raw_len = recv_exact(self.client_sock, 4)  # 先读 4 字节长度头
+                raw_len = recv_exact(connection, 4)  # 先读 4 字节长度头
                 msg_len = struct.unpack(">I", raw_len)[0]  # 解析出长度（大端序）
-                msg_body = recv_exact(self.client_sock, msg_len)  # 再读消息体
+                msg_body = recv_exact(connection, msg_len)  # 再读消息体
 
                 obj_dict = msgpack.unpackb(msg_body, raw=False)
-                decode_packet(obj_dict, self)
+                if not stop.is_set():
+                    decode_packet(obj_dict, self)
             except (ConnectionError, OSError) as e:
                 logging.info("Socket connection closed: %s", e)
                 if (
-                    self.socket_thread_running
+                    not stop.is_set()
                     and not self.is_shutting_down
                     and self.disconnect_screen is None
                 ):
@@ -233,7 +246,7 @@ class Client:
                     )
                 break
             except Exception as e:
-                if not self.socket_thread_running:
+                if stop.is_set():
                     # 正在关闭，忽略错误
                     break
                 logging.error(f"Socket error: {e}")
@@ -380,24 +393,37 @@ class Client:
     def parse_server_address(
         server_address: str, default_port: int = 14525
     ) -> tuple[str, int]:
-        """解析 ``主机`` 或 ``主机:端口``，并验证端口范围。"""
+        """解析主机、主机:端口、IPv6 或 [IPv6]:端口。"""
         address = str(server_address).strip()
         if not address or any(char.isspace() for char in address):
             raise ValueError("Invalid server address")
 
-        host = address
-        port = default_port
-        if address.count(":") == 1:
-            host, port_text = address.rsplit(":", 1)
-            if not host or not port_text:
+        port_text = None
+        if address.startswith("["):
+            host, bracket, suffix = address[1:].partition("]")
+            if not bracket or (suffix and not suffix.startswith(":")):
                 raise ValueError("Invalid server address")
+            if suffix:
+                port_text = suffix[1:]
+            ipv6 = True
+        elif address.count(":") == 1:
+            host, port_text = address.split(":", 1)
+            ipv6 = False
+        else:
+            host = address
+            ipv6 = ":" in host
+
+        if not host or "[" in host or "]" in host:
+            raise ValueError("Invalid server address")
+        if ipv6:
+            ipaddress.IPv6Address(host)
+
+        port = default_port
+        if port_text is not None:
             try:
                 port = int(port_text)
             except ValueError as exc:
                 raise ValueError("Invalid server port") from exc
-        elif ":" in address:
-            # 当前网络传输使用 IPv4；拒绝含多个冒号的歧义地址。
-            raise ValueError("IPv6 addresses are not supported")
 
         if not 1 <= port <= 65535:
             raise ValueError("Server port out of range")
@@ -709,15 +735,18 @@ class Client:
             self.chat_messages = self.chat_messages[-self.max_chat_messages :]
 
     def _close_current_game_transport(self):
-        self.socket_thread_running = False
-        try:
-            self.client_sock.shutdown(socket.SHUT_RDWR)
-        except Exception:
-            pass
-        try:
-            self.client_sock.close()
-        except Exception:
-            pass
+        with self._socket_lock:
+            self._socket_stop.set()
+            connection = self.client_sock
+        if connection is not None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                connection.close()
+            except OSError:
+                pass
         if self.socket_thread.is_alive():
             self.socket_thread.join(timeout=2.0)
             if self.socket_thread.is_alive():

@@ -4,7 +4,7 @@ import pygame
 
 import src.server.materials as materials
 from src.server.block_class import Block
-from src.server.block_collision import EMPTY
+from src.server.block_collision import BlockCollisionBox, EMPTY
 from src.server.location import Location
 from src.server.utils import client_method
 
@@ -134,6 +134,7 @@ class ParticleEmitterBlock(SupportedBlock):
 
 @register_block
 class GLOWSTONE(Block):
+    silk_harvest = True
     block_id = "glowstone"
     name = "tile.lightgem.name"
     _texture_path = "blocks.glowstone"
@@ -143,9 +144,9 @@ class GLOWSTONE(Block):
     hardness = 0.3
     preferred_tool = "pickaxe"
 
-    def get_drops(self, material):
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
-        return [ItemStack(materials.GLOWSTONE_DUST(), random.randint(2, 4))]
+        return [ItemStack(materials.GLOWSTONE_DUST(), min(4, random.randint(2, 4) + random.randint(0, fortune)))]
 
 
 @register_block
@@ -183,6 +184,15 @@ class TORCH(ParticleEmitterBlock):
     particle_id = "minecraft:flame"
     particle_interval_ticks = 4
     particle_count = 1
+
+    def get_selection_box(self) -> BlockCollisionBox:
+        bounds = {
+            self.FACING_UP: (0.35, 0, 0.65, 0.6),
+            self.FACING_BACK: (0.35, 0.2, 0.65, 0.8),
+            self.FACING_LEFT: (0.7, 0.2, 1, 0.8),
+            self.FACING_RIGHT: (0, 0.2, 0.3, 0.8),
+        }
+        return BlockCollisionBox.from_box(*bounds[self.facing])
 
     def __init__(self, facing="up", nbt=None, *, direction=None):
         # 允许 TORCH(nbt_dict) 保持 Block 的旧式构造习惯；direction 是

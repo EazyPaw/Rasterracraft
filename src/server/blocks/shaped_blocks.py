@@ -143,15 +143,9 @@ class SLABS(Block):
             stack.amount *= multiplier
         return stacks
 
-    def get_drops(self, material):
+    def get_drop_stacks(self, fortune=0):
         return self._double_drop_amount(
-            super().get_drops(material), 2 if self.slab_type == "double" else 1
-        )
-
-    def get_explosion_drops(self):
-        return self._double_drop_amount(
-            super().get_explosion_drops(),
-            2 if self.slab_type == "double" else 1,
+            super().get_drop_stacks(fortune), 2 if self.slab_type == "double" else 1
         )
 
     def get_collision_box(self) -> BlockCollisionBox:

@@ -8,20 +8,38 @@ import random
 from functools import cached_property
 from pathlib import Path
 
+from src.server.generator.chest_loot import fill_loot_chest
 from src.server.generator.fortress import NetherFortressGenerator, FortressPlan
 from src.server.generator.minecraft_like import MinecraftLike2D
 from src.server.generator.classic_flat import ClassicFlat
 
 
 POOL_PATH = Path(__file__).resolve().parents[3] / "worldgen/stronghold.json"
-STRONGHOLD_LOOT = (
+CROSSING_LOOT = (
+    ("iron_ingot", 1, 5, 10), ("gold_ingot", 1, 3, 5),
+    ("redstone", 4, 9, 5), ("coal", 3, 8, 10),
+    ("bread", 1, 3, 15), ("apple", 1, 3, 15), ("iron_pickaxe", 1, 1, 1),
+)
+LIBRARY_LOOT = (
+    ("book", 1, 3, 20), ("paper", 2, 7, 20),
+    ("map", 1, 1, 1), ("compass", 1, 1, 1),
+)
+CORRIDOR_LOOT = (
     ("ender_pearl", 1, 1, 10), ("diamond", 1, 3, 3),
     ("iron_ingot", 1, 5, 10), ("gold_ingot", 1, 3, 5),
-    ("bread", 1, 3, 15), ("apple", 1, 3, 15), ("book", 1, 3, 20),
-    ("redstone", 4, 9, 5),
-    # Brewing ingredients whose mobs and fishing are unavailable in 2.5D.
-    ("pufferfish", 1, 3, 5), ("rabbit_foot", 1, 2, 5),
+    ("redstone", 4, 9, 5), ("bread", 1, 3, 15), ("apple", 1, 3, 15),
+    ("iron_pickaxe", 1, 1, 5), ("iron_sword", 1, 1, 5),
+    ("iron_chestplate", 1, 1, 5), ("iron_helmet", 1, 1, 5),
+    ("iron_leggings", 1, 1, 5), ("iron_boots", 1, 1, 5),
+    ("golden_apple", 1, 1, 1), ("saddle", 1, 1, 1),
+    ("iron_horse_armor", 1, 1, 1), ("golden_horse_armor", 1, 1, 1),
+    ("diamond_horse_armor", 1, 1, 1),
 )
+STRONGHOLD_LOOT = {
+    "crossing": (CROSSING_LOOT, (1, 4), (1, 1, 1)),
+    "library": (LIBRARY_LOOT, (1, 4), (1, 5, 2)),
+    "corridor": (CORRIDOR_LOOT, (2, 3), (1, 1, 1)),
+}
 
 
 class StrongholdGenerator(NetherFortressGenerator):
@@ -99,16 +117,13 @@ class StrongholdGenerator(NetherFortressGenerator):
                 break
         return nearest if distance <= max_radius else None
 
-    def _fill_loot(self, block, x, y, z):
-        if any(not stack.is_empty() for stack in block.inventory):
-            return
-        from src.server.item_class import ItemStack
-        from src.server.materials import get_material_by_id
+    def _place_loot_chest(self, x, y, z):
+        return True
+
+    def _fill_loot(self, block, x, y, z, *, template="corridor"):
+        entries, rolls, book = STRONGHOLD_LOOT[template]
         rng = random.Random(f"{self.generator.seed}:stronghold_loot:{x}:{y}:{z}")
-        for _ in range(rng.randint(2, 5)):
-            item, low, high, _ = rng.choices(STRONGHOLD_LOOT, [e[3] for e in STRONGHOLD_LOOT])[0]
-            block.inventory[rng.randrange(len(block.inventory))] = ItemStack(
-                get_material_by_id(item), rng.randint(low, high))
+        fill_loot_chest(block.inventory, rng, entries, rolls, enchanted_book=book)
 
     def _has_eye(self, x, y, z):
         return random.Random(f"{self.generator.seed}:stronghold_eye:{x}:{y}:{z}").random() > .9

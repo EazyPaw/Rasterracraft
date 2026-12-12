@@ -168,13 +168,9 @@ class GameManager:
                     player.game_mode.left_click_on_entity(attack_target)
                 elif (
                     player.choosing_block is not None
-                    and (loc := player.choosing_block.location) is not None
+                    and player.choosing_block.location is not None
                 ):
-                    x = loc.x
-                    y = loc.y
-                    self.client.hold_key_map["mouse_left"](
-                        self.client.client_world.get_block(x, y, 0)
-                    )
+                    self.client.hold_key_map["mouse_left"](player.choosing_block)
                 if first_left_press and not getattr(
                     player.game_mode, "_breaking_request_active", False
                 ) and not getattr(player.choosing_block, "is_fluid", False):

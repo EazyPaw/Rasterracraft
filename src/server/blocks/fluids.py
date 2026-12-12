@@ -8,6 +8,7 @@ from src.server.game_rules import game_rule_enabled
 from src.server.utils import client_method
 
 from . import register_block
+from ..block_collision import BlockCollisionBox
 
 
 class FluidBlock(Block):
@@ -94,6 +95,9 @@ class FluidBlock(Block):
 
     def water_height_ratio(self) -> float:
         return self.fluid_height_ratio()
+
+    def get_selection_box(self) -> BlockCollisionBox:
+        return EMPTY
 
     def get_surface_edge_ratios(self) -> tuple[float, float]:
         own = self.fluid_height_ratio()

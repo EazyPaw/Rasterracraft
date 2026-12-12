@@ -112,6 +112,15 @@ class ConnectableBarrier(Block):
             boxes.append(CollisionBox(0.5, 0, 1, 1.5))
         return BlockCollisionBox(tuple(boxes))
 
+    def get_selection_box(self) -> BlockCollisionBox:
+        boxes = [CollisionBox(*self.post_bounds)] if self.should_render_post() else []
+        for bottom, top in self.rail_ranges:
+            if self.left:
+                boxes.append(CollisionBox(0, bottom, 0.5, top))
+            if self.right:
+                boxes.append(CollisionBox(0.5, bottom, 1, top))
+        return BlockCollisionBox(tuple(boxes))
+
     def prepare_item_preview(self):
         self.left = True
         self.right = True

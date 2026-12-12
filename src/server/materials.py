@@ -2043,6 +2043,89 @@ class STICK(Material):
 
 
 @register_material
+class EMERALD(Material):
+    name_id = "emerald"
+    name = "item.emerald.name"
+    _texture_path = "items.emerald"
+
+
+@register_material
+class CLAY_BALL(Material):
+    name_id = "clay_ball"
+    name = "item.clay.name"
+    _texture_path = "items.clay_ball"
+
+
+@register_material
+class EMPTY_MAP(Material):
+    name_id = "map"
+    name = "item.emptyMap.name"
+    _texture_path = "items.map_empty"
+
+
+@register_material
+class COMPASS(Material):
+    name_id = "compass"
+    name = "item.compass.name"
+    _texture_path = "items.compass"
+
+
+@register_material
+class OAK_SAPLING(PlantBlockItem):
+    name_id = "oak_sapling"
+    name = "tile.sapling.oak.name"
+    target_block_id = "oak_sapling"
+    _texture_path = "blocks.sapling_oak"
+
+
+@register_material
+class SPRUCE_SAPLING(PlantBlockItem):
+    name_id = "spruce_sapling"
+    name = "tile.sapling.spruce.name"
+    target_block_id = "spruce_sapling"
+    _texture_path = "blocks.sapling_spruce"
+
+
+@register_material
+class BIRCH_SAPLING(PlantBlockItem):
+    name_id = "birch_sapling"
+    name = "tile.sapling.birch.name"
+    target_block_id = "birch_sapling"
+    _texture_path = "blocks.sapling_birch"
+
+
+@register_material
+class JUNGLE_SAPLING(PlantBlockItem):
+    name_id = "jungle_sapling"
+    name = "tile.sapling.jungle.name"
+    target_block_id = "jungle_sapling"
+    _texture_path = "blocks.sapling_jungle"
+
+
+@register_material
+class ACACIA_SAPLING(PlantBlockItem):
+    name_id = "acacia_sapling"
+    name = "tile.sapling.acacia.name"
+    target_block_id = "acacia_sapling"
+    _texture_path = "blocks.sapling_acacia"
+
+
+@register_material
+class DARK_OAK_SAPLING(PlantBlockItem):
+    name_id = "dark_oak_sapling"
+    name = "tile.sapling.dark_oak.name"
+    target_block_id = "dark_oak_sapling"
+    _texture_path = "blocks.sapling_roofed_oak"
+
+
+@register_material
+class FLINT(Material):
+    name_id = "flint"
+    name = "item.flint.name"
+    _texture_path = "items.flint"
+
+
+@register_material
 class FLINT_AND_STEEL(DamageableItem):
     name_id = "flint_and_steel"
     name = "item.flintAndSteel.name"

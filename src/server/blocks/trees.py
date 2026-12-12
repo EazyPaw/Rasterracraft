@@ -1,10 +1,17 @@
+import random
+
 import pygame
 
 from src.server.block_class import Block
 from src.server.utils import client_method
 
+from . import register_block
+from .plants import Plant
+
 
 class Leaves(Block):
+    shears_harvest = True
+    silk_harvest = True
     solid = True
     _texture_cache = {}
     _effect_cache = {}
@@ -16,6 +23,26 @@ class Leaves(Block):
         super().__init__()
         self.distance = 0
         self.persistent = False
+
+    def filter_explosion_drops(self, drops, chance):
+        return drops
+
+    def get_drop_stacks(self, fortune=0):
+        from src.server.item_class import ItemStack
+        from src.server.materials import APPLE, get_material_by_id
+
+        wood = self.block_id.removesuffix("_leaves")
+        sapling_chance = 40 if wood == "jungle" else 20
+        apple_chance = 200
+        if fortune:
+            sapling_chance = max(10, sapling_chance - (2 << min(fortune, 7)))
+            apple_chance = max(40, apple_chance - (10 << min(fortune, 7)))
+        drops = []
+        if random.randrange(sapling_chance) == 0:
+            drops.append(ItemStack(get_material_by_id(f"{wood}_sapling")))
+        if wood in {"oak", "dark_oak"} and random.randrange(apple_chance) == 0:
+            drops.append(ItemStack(APPLE()))
+        return drops
 
     @client_method
     def get_texture(self, size, client):
@@ -70,7 +97,6 @@ class Leaves(Block):
 
         result = stained
 
-        # z=0 背景层：前方有同种树叶 → 纹理上下半交换
         if front_same:
             half = size // 2
             top = stained.subsurface((0, 0, size, half)).copy()
@@ -79,7 +105,6 @@ class Leaves(Block):
             result.blit(bottom, (0, 0))  # 下半 → 上半
             result.blit(top, (0, half))  # 上半 → 下半
 
-        # z=1 前景层：后方有任意树叶 → RGB 乘法加深（保护 alpha 通道）
         if behind_leaf:
             if result is stained:
                 result = stained.copy()
@@ -95,3 +120,50 @@ class Log(Block):
     break_sound = "dig.wood"
     hardness = 2.0
     preferred_tool = "axe"
+
+
+class Sapling(Plant):
+    hardness = 0
+    suffocating = False
+
+
+@register_block
+class OAK_SAPLING(Sapling):
+    block_id = "oak_sapling"
+    name = "tile.sapling.oak.name"
+    _texture_path = "blocks.sapling_oak"
+
+
+@register_block
+class SPRUCE_SAPLING(Sapling):
+    block_id = "spruce_sapling"
+    name = "tile.sapling.spruce.name"
+    _texture_path = "blocks.sapling_spruce"
+
+
+@register_block
+class BIRCH_SAPLING(Sapling):
+    block_id = "birch_sapling"
+    name = "tile.sapling.birch.name"
+    _texture_path = "blocks.sapling_birch"
+
+
+@register_block
+class JUNGLE_SAPLING(Sapling):
+    block_id = "jungle_sapling"
+    name = "tile.sapling.jungle.name"
+    _texture_path = "blocks.sapling_jungle"
+
+
+@register_block
+class ACACIA_SAPLING(Sapling):
+    block_id = "acacia_sapling"
+    name = "tile.sapling.acacia.name"
+    _texture_path = "blocks.sapling_acacia"
+
+
+@register_block
+class DARK_OAK_SAPLING(Sapling):
+    block_id = "dark_oak_sapling"
+    name = "tile.sapling.dark_oak.name"
+    _texture_path = "blocks.sapling_roofed_oak"

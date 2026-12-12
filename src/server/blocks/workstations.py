@@ -94,9 +94,7 @@ class ANVIL(WorkstationBlockMixin, GravityBlock):
         from src.client.workstation_art import render_anvil
         return render_anvil(client.resources_manager, self.damage, size)
 
-    def get_drops(self, material):
-        if not self.can_harvest(material):
-            return []
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
         item = (materials.ANVIL, materials.CHIPPED_ANVIL, materials.DAMAGED_ANVIL)[min(2, self.damage)]
         return [ItemStack(item())]

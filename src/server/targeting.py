@@ -1,12 +1,70 @@
-"""Shared eye-ray picking for client previews and authoritative attacks."""
+"""Shared block and entity picking for client previews and server actions."""
 
 import math
+from src.server.block_class import PlacementContext
 from src.server.dragon_geometry import damage_targets
 
 
 def player_eye(player):
     return (player.x + player.width * 0.5,
             player.y + getattr(player, "eye_height", player.height * 0.85))
+
+
+def pick_hovered_block(world, cursor, fore_place=False):
+    """Pick at the cursor's projected position, in the current layer order."""
+    x, y = map(math.floor, cursor)
+    foreground = world.get_block(x, y, 0)
+    background = world.get_block(x, y, 1)
+    local_x, local_y = cursor[0] - x, cursor[1] - y
+
+    def contains(block):
+        return block.block_id != "air" and any(
+            box.min_x <= local_x <= box.max_x and box.min_y <= local_y <= box.max_y
+            for box in block.get_selection_box()
+        )
+
+    if fore_place:
+        if foreground.solid and contains(foreground):
+            return foreground, 0
+        if background.solid and contains(background):
+            return background, 1
+        if foreground.block_id == "air" or contains(foreground):
+            return foreground, 0
+    else:
+        if contains(foreground):
+            return foreground, 0
+        if background.block_id == "air" or contains(background):
+            return background, 1
+    return None
+
+
+def block_placement_context(block, position, player, cursor, fore_place):
+    """Compute the entry face of the selected shape and preserve the click point."""
+    x, y, z = position
+    eye = player_eye(player)
+    direction = cursor[0] - eye[0], cursor[1] - eye[1]
+    shape = tuple(box.translated(x, y) for box in block.get_selection_box())
+    if any(
+        box.min_x < eye[0] < box.max_x and box.min_y < eye[1] < box.max_y
+        for box in shape
+    ):
+        return PlacementContext(None, eye, direction, z, fore_place)
+
+    hits = []
+    for box in shape:
+        for axis, low, high, low_face, high_face, other_low, other_high in (
+            (0, box.min_x, box.max_x, "left", "right", box.min_y, box.max_y),
+            (1, box.min_y, box.max_y, "bottom", "top", box.min_x, box.max_x),
+        ):
+            delta = direction[axis]
+            if abs(delta) < 1e-8:
+                continue
+            boundary, face = (low, low_face) if delta > 0 else (high, high_face)
+            t = (boundary - eye[axis]) / delta
+            other = eye[1 - axis] + t * direction[1 - axis]
+            if 0 <= t <= 1 and other_low - 1e-8 <= other <= other_high + 1e-8:
+                hits.append((t, face))
+    return PlacementContext(min(hits)[1] if hits else None, eye, direction, z, fore_place)
 
 
 def ray_box_distance(origin, direction, bounds, reach):

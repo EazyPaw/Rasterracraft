@@ -14,9 +14,8 @@ from pathlib import Path
 
 from src.server.blocks.barriers import ConnectableBarrier
 from src.server.blocks import get_block_by_id
-from src.server.item_class import ItemStack
+from src.server.generator.chest_loot import fill_loot_chest
 from src.server.location import Location
-from src.server.materials import get_material_by_id
 from src.server.structure import iter_structure_blocks, load_structure_data
 
 
@@ -270,14 +269,13 @@ class NetherFortressGenerator:
                 nearest, distance = plan.location, abs(plan.center_x - origin_x)
         return nearest if distance <= max_radius else None
 
-    def _fill_loot(self, block, x, y, z):
-        if any(not stack.is_empty() for stack in block.inventory):
-            return  # Preserve hand-authored contents.
+    def _place_loot_chest(self, x, y, z):
+        rng = random.Random(f"{self.generator.seed}:fortress_chest:{x}:{y}:{z}")
+        return rng.randrange(3) == 0
+
+    def _fill_loot(self, block, x, y, z, *, template=None):
         rng = random.Random(f"{self.generator.seed}:fortress_loot:{x}:{y}:{z}")
-        for _ in range(rng.randint(2, 5)):
-            item, low, high, _weight = rng.choices(FORTRESS_LOOT, [e[3] for e in FORTRESS_LOOT])[0]
-            block.inventory[rng.randrange(len(block.inventory))] = ItemStack(
-                get_material_by_id(item), rng.randint(low, high))
+        fill_loot_chest(block.inventory, rng, FORTRESS_LOOT, (2, 5))
 
     def apply_chunk(self, world, rx, blocks):
         first, last = rx * 16, rx * 16 + 15
@@ -298,6 +296,9 @@ class NetherFortressGenerator:
                     if entry.get("nbt"):
                         block.write_nbt(entry["nbt"])
                     if (x, y, z) in loot and block.block_id == "chest":
-                        self._fill_loot(block, x, y, z)
+                        if self._place_loot_chest(x, y, z):
+                            self._fill_loot(block, x, y, z, template=piece.template)
+                        else:
+                            block = get_block_by_id("air")
                     block.location = Location(world, x, y, z)
                     blocks[x - first, y, z] = block

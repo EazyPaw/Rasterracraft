@@ -31,8 +31,8 @@ class MOB_SPAWNER(Block):
         if self.location is not None and getattr(self.location.world, "server", None) is not None:
             self.location.world.unregister_ticking_block(self)
 
-    def get_experience(self, material):
-        return 15 + random.randrange(15) + random.randrange(15) if self.can_harvest(material) else 0
+    def get_explosion_experience(self):
+        return 15 + random.randrange(15) + random.randrange(15)
 
     def tick_server(self):
         loc = self.location

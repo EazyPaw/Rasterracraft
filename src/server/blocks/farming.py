@@ -174,6 +174,7 @@ class DIRT(TillableBlockMixin, Block):
 
 @register_block
 class GRASS_BLOCK(TillableBlockMixin, Block):
+    silk_harvest = True
     block_id = "grass_block"
     name = "tile.grass.name"
     light_attenuation = 5
@@ -393,35 +394,38 @@ class WHEAT(Crop):
     name = "tile.crops.name"
     max_age = 7
 
-    def get_drops(self, material):
+    def filter_explosion_drops(self, drops, chance):
+        # Java applies blast chance only to the primary crop or seed.
+        return super().filter_explosion_drops(drops[:1], chance) + drops[1:]
+
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
 
         if not self.is_mature:
             return [ItemStack(WHEAT_SEEDS_ITEM(), 1)]
         drops = [ItemStack(WHEAT_ITEM(), 1)]
-        seed_count = random.randint(0, 3)
+        seed_count = sum(random.randrange(15) <= self.age for _ in range(3 + fortune))
         if seed_count:
             drops.append(ItemStack(WHEAT_SEEDS_ITEM(), seed_count))
         return drops
-
-    def get_explosion_drops(self):
-        return self.get_drops(None)
 
 
 class RootCrop(Crop):
     produce_material_type = None
     max_age = 3
 
-    def get_drops(self, material):
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
 
-        amount = 1
+        drops = [ItemStack(self.produce_material_type())]
         if self.is_mature:
-            amount += sum(random.random() < 4 / 7 for _ in range(3))
-        return [ItemStack(self.produce_material_type(), amount)]
+            extra = sum(random.randrange(15) <= 7 for _ in range(3 + fortune))
+            if extra:
+                drops.append(ItemStack(self.produce_material_type(), extra))
+        return drops
 
-    def get_explosion_drops(self):
-        return self.get_drops(None)
+    def filter_explosion_drops(self, drops, chance):
+        return super().filter_explosion_drops(drops[:1], chance) + drops[1:]
 
 
 @register_block
@@ -439,10 +443,10 @@ class POTATOES(RootCrop):
     name = "tile.potatoes.name"
     produce_material_type = POTATO_ITEM
 
-    def get_drops(self, material):
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
 
-        drops = super().get_drops(material)
+        drops = super().get_drop_stacks(fortune)
         if self.is_mature and random.random() < 0.02:
             drops.append(ItemStack(POISONOUS_POTATO_ITEM(), 1))
         return drops
@@ -485,6 +489,9 @@ class NETHER_WART(Crop):
     def get_texture_path(self):
         return f"blocks.nether_wart_stage_{0 if self.age == 0 else 2 if self.age == 3 else 1}"
 
-    def get_drops(self, material):
+    def filter_explosion_drops(self, drops, chance):
+        return drops
+
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
-        return [ItemStack(materials.NETHER_WART(), random.randint(2, 4) if self.age == 3 else 1)]
+        return [ItemStack(materials.NETHER_WART(), random.randint(2, 4) + random.randint(0, fortune) if self.age == 3 else 1)]

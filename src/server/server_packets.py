@@ -13,7 +13,7 @@ from src.server.inventory import (
 from src.server.item_class import EmptyItemStack
 from src.server.particles import ParticleEffect
 from src.server.player import Player
-from src.server.targeting import pick_entity
+from src.server.targeting import block_placement_context, pick_entity, pick_hovered_block
 from src.server.world_class import Chunk
 from src.server.structure import apply_structure_mask
 from src.protocol import (
@@ -231,6 +231,42 @@ def _read_placement_context(
     )
 
 
+def _validate_block_selection(packet, player, position, *, allow_air=False):
+    selection = packet.get("selection")
+    if not isinstance(selection, dict):
+        return None
+    cursor = selection.get("cursor")
+    fore_place = selection.get("fore_place")
+    if (
+        not isinstance(fore_place, bool)
+        or not isinstance(cursor, (list, tuple))
+        or len(cursor) != 2
+        or any(type(value) not in (int, float) for value in cursor)
+    ):
+        return None
+    x, y, z = position
+    world = player.world
+    try:
+        if not all(math.isfinite(value) for value in cursor):
+            return None
+    except OverflowError:
+        return None
+    if (
+        (math.floor(cursor[0]), math.floor(cursor[1])) != (x, y)
+        or not 0 <= y < world.attribute.MAX_BUILD_HEIGHT
+        or x // 16 not in player.client_loaded_regions
+        or not world.is_chunk_loaded(x // 16)
+    ):
+        return None
+    picked = pick_hovered_block(world, cursor, fore_place)
+    if picked is None:
+        return None
+    block, layer = picked
+    if layer != z or (block.block_id == "air" and not allow_air):
+        return None
+    return block_placement_context(block, position, player, cursor, fore_place)
+
+
 def _process_right_click(packet: dict, player: Player) -> None:
     if not _allow_action_this_tick(player, "right_click"):
         return
@@ -256,7 +292,11 @@ def _process_right_click(packet: dict, player: Player) -> None:
             and world.is_chunk_loaded(x // 16)
         )
         if position_loaded:
-            context = _read_placement_context(packet, player, z)
+            context = (
+                _validate_block_selection(packet, player, position, allow_air=True)
+                if "selection" in packet
+                else _read_placement_context(packet, player, z)
+            )
             if context is None:
                 return
             target = world.get_block(x, y, z)
@@ -309,6 +349,7 @@ def _allow_action_this_tick(player: Player, action: str) -> bool:
 
 
 SERVER_PACKET_DISPATCHER = PacketDispatcher[Player](SERVERBOUND)
+_MAX_QUEUED_INPUTS = 100
 
 _SPECTATOR_BLOCKED_PACKETS = frozenset(
     {
@@ -345,35 +386,68 @@ def decode_packet(packet: dict, player: Player) -> None:
         decoded = decode_payload(packet, SERVERBOUND)
         if getattr(player, "_disconnecting", False) and decoded.name != "DisconnectAck":
             return
-        prediction_id = (
-            decoded.get("prediction_id")
-            if decoded.name in {"RightClick", "BreakBlock"}
-            else None
-        )
-        try:
-            if (
-                getattr(getattr(player, "gamemode", None), "name_id", "survival")
-                == "spectator"
-                and decoded.name in _SPECTATOR_BLOCKED_PACKETS
-            ):
-                if any(
-                    word in decoded.name
-                    for word in ("Inventory", "Container", "Crafting")
-                ):
-                    player.sync_inventory()
-                return
-            SERVER_PACKET_DISPATCHER.dispatch_packet(decoded, player)
-        finally:
-            # Reliable block updates are queued before the acknowledgment.
-            # A rejected action also completes the client's prediction.
-            if isinstance(prediction_id, str) and len(prediction_id) == 32:
-                player.world.server.send_client_socket(
-                    player,
-                    {"__class__": "BlockPredictionAck", "prediction_id": prediction_id},
-                    "Forward",
-                )
+        if decoded.name == "BreakBlock" or (
+            decoded.name == "PlayerAction"
+            and decoded.get("action") in ("continue_breaking", "abort_breaking")
+        ):
+            # A break changes the terrain used by all following movement inputs.
+            if len(player._movement_inputs) < _MAX_QUEUED_INPUTS:
+                player._movement_inputs.append(decoded)
+            else:
+                _acknowledge_block_prediction(decoded, player)
+            return
+        _dispatch_player_packet(decoded, player)
     except PacketDecodeError as exc:
         logging.warning("Rejected serverbound packet: %s", exc)
+
+
+def _dispatch_player_packet(packet: Packet, player: Player) -> None:
+    try:
+        if (
+            getattr(getattr(player, "gamemode", None), "name_id", "survival")
+            == "spectator"
+            and packet.name in _SPECTATOR_BLOCKED_PACKETS
+        ):
+            if any(word in packet.name for word in ("Inventory", "Container", "Crafting")):
+                player.sync_inventory()
+            return
+        SERVER_PACKET_DISPATCHER.dispatch_packet(packet, player)
+    finally:
+        # Reliable block updates are sent before the acknowledgment.
+        _acknowledge_block_prediction(packet, player)
+
+
+def _acknowledge_block_prediction(packet: Packet, player: Player) -> None:
+    if packet.name not in {"RightClick", "BreakBlock"}:
+        return
+    prediction_id = packet.get("prediction_id")
+    if isinstance(prediction_id, str) and len(prediction_id) == 32:
+        player.world.server.send_client_socket(
+            player,
+            {"__class__": "BlockPredictionAck", "prediction_id": prediction_id},
+            "Forward",
+        )
+
+
+def process_player_inputs(player: Player) -> None:
+    # Drain mining actions in wire order, with at most one physics step per tick.
+    for _ in range(len(player._movement_inputs)):
+        if not player._movement_inputs:
+            break
+        command = player._movement_inputs.popleft()
+        can_act = (
+            player.health > 0 and not player.sleeping
+            and not player.is_awaiting_teleport_confirmation
+        )
+        if isinstance(command, Packet):
+            if can_act:
+                _dispatch_player_packet(command, player)
+            else:
+                _acknowledge_block_prediction(command, player)
+        else:
+            if can_act:
+                _simulate_player_input(command, player)
+            break
 
 
 @SERVER_PACKET_DISPATCHER.handler("DisconnectAck")
@@ -396,7 +470,7 @@ def _handle_player_move(packet: dict, player: Player) -> None:
         sequence = int(packet["sequence"])
     except (KeyError, TypeError, ValueError, OverflowError):
         return
-    if sequence > getattr(player, "_last_queued_input", -1) and len(player._movement_inputs) < 100:
+    if sequence > getattr(player, "_last_queued_input", -1) and len(player._movement_inputs) < _MAX_QUEUED_INPUTS:
         # Item-use packets are handled on the socket thread. Preserve the
         # server's blocking state before subsequent packets change it.
         player._movement_inputs.append({**packet, "blocking": bool(getattr(player, "blocking", False))})
@@ -502,6 +576,9 @@ def _handle_player_action(packet: dict, player: Player) -> None:
         return
     position = _read_block_position(packet)
     if position is not None:
+        if "selection" in packet and _validate_block_selection(packet, player, position) is None:
+            player.clear_breaking()
+            return
         player.request_breaking(*position)
 
 
@@ -511,6 +588,9 @@ def _handle_break_block(packet: dict, player: Player) -> None:
         return
     position = _read_block_position(packet)
     if position is not None:
+        if "selection" in packet and _validate_block_selection(packet, player, position) is None:
+            player.clear_breaking()
+            return
         player.finish_breaking(*position)
 
 

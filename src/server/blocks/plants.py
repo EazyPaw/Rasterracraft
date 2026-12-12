@@ -71,15 +71,14 @@ class GrassStain(Plant):
 
 
 class SeedDroppingGrass:
-    def get_drops(self, material):
+    shears_harvest = True
+
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
 
         if random.randrange(8) == 0:
-            return [ItemStack(WHEAT_SEEDS_ITEM(), 1)]
+            return [ItemStack(WHEAT_SEEDS_ITEM(), 1 + random.randrange(2 * fortune + 1))]
         return []
-
-    def get_explosion_drops(self):
-        return self.get_drops(None)
 
 
 @register_block
@@ -117,6 +116,17 @@ class DoublePlantBottomMixin:
 
 class DoublePlantTopMixin:
     bottom_block_id = None
+    drops = ()
+
+    def get_drop_stacks(self, fortune=0):
+        return []
+
+    def get_harvest_drops(self, tool, tool_stack):
+        if self.location is not None:
+            bottom = self.location.world.get_block(self.location.add(0, -1, 0))
+            if bottom.block_id == self.bottom_block_id:
+                return bottom.get_harvest_drops(tool, tool_stack)
+        return [], 0
 
     def _remove_double_plant_neighbor(self, location):
         from .basic_blocks import AIR
@@ -142,8 +152,23 @@ class DoublePlantTopMixin:
             self._remove_double_plant_neighbor(bottom.location)
 
 
+class DoubleGrass(DoublePlantBottomMixin, GrassStain):
+    sheared_item = "short_grass"
+
+    def get_harvest_drops(self, tool, tool_stack):
+        if getattr(tool, "name_id", None) == "shears":
+            from src.server.item_class import ItemStack
+            from src.server.materials import get_material_by_id
+
+            return [ItemStack(get_material_by_id(self.sheared_item), 2)], 0
+        return super().get_harvest_drops(tool, tool_stack)
+
+
 @register_block
-class TALL_GRASS(DoublePlantBottomMixin, SeedDroppingGrass, GrassStain):
+class TALL_GRASS(DoubleGrass):
+    def get_drop_stacks(self, fortune=0):
+        return SeedDroppingGrass.get_drop_stacks(self)
+
     block_id = "tall_grass"
     name = "tile.doublePlant.grass.name"
     _texture_path = "blocks.double_plant_grass_bottom"
@@ -151,7 +176,7 @@ class TALL_GRASS(DoublePlantBottomMixin, SeedDroppingGrass, GrassStain):
 
 
 @register_block
-class TALL_GRASS_TOP(DoublePlantTopMixin, SeedDroppingGrass, GrassStain):
+class TALL_GRASS_TOP(DoublePlantTopMixin, GrassStain):
     block_id = "tall_grass_top"
     name = "tile.doublePlant.grass.name"
     _texture_path = "blocks.double_plant_grass_top"
@@ -159,7 +184,10 @@ class TALL_GRASS_TOP(DoublePlantTopMixin, SeedDroppingGrass, GrassStain):
 
 
 @register_block
-class LARGE_FERN(DoublePlantBottomMixin, SeedDroppingGrass, GrassStain):
+class LARGE_FERN(DoubleGrass):
+    drops = ()
+    sheared_item = "fern"
+
     block_id = "large_fern"
     name = "tile.doublePlant.fern.name"
     _texture_path = "blocks.double_plant_fern_bottom"
@@ -167,7 +195,7 @@ class LARGE_FERN(DoublePlantBottomMixin, SeedDroppingGrass, GrassStain):
 
 
 @register_block
-class LARGE_FERN_TOP(DoublePlantTopMixin, SeedDroppingGrass, GrassStain):
+class LARGE_FERN_TOP(DoublePlantTopMixin, GrassStain):
     block_id = "large_fern_top"
     name = "tile.doublePlant.fern.name"
     _texture_path = "blocks.double_plant_fern_top"
@@ -316,6 +344,8 @@ class CACTUS(Block):
 
 @register_block
 class VINE(GrassStain):
+    shears_harvest = True
+    drops = ()
     block_id = "vine"
     name = "tile.vine.name"
     _texture_path = "blocks.vine"
@@ -330,13 +360,14 @@ class VINE(GrassStain):
 
     def supported_faces(self, location):
         world = location.world
+        max_height = world.y_max if hasattr(world, "y_max") else world.attribute.MAX_BUILD_HEIGHT
         allowed = set(self.faces)
         supported = set()
         offsets = {"left": (-1, 0, 0), "right": (1, 0, 0),
                    "back": (0, 0, 1), "front": (0, 0, -1), "up": (0, 1, 0)}
         # A vine may hang from another vine with the same attached face.
         # Walk upward iteratively so a long hanging chain cannot recurse.
-        for y in range(int(location.y), world.attribute.MAX_BUILD_HEIGHT):
+        for y in range(int(location.y), max_height):
             for face in allowed:
                 dx, dy, dz = offsets[face]
                 z = int(location.z) + dz

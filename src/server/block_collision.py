@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from numbers import Real
 from typing import Iterable, Sequence
+
+import logging
 
 
 @dataclass(frozen=True)
@@ -19,6 +22,7 @@ class CollisionBox:
         if not all(isinstance(value, Real) for value in values):
             raise TypeError("collision bounds must be numbers")
         if self.max_x <= self.min_x or self.max_y <= self.min_y:
+            logging.error(f"Error collision bounds size {(self.max_x, self.max_y, self.min_x, self.min_y)}")
             raise ValueError("collision bounds must have positive size")
 
     @property
@@ -71,6 +75,31 @@ class BlockCollisionBox:
 
     def __bool__(self):
         return bool(self.boxes)
+
+    @lru_cache(maxsize=256)
+    def outline_segments(self):
+        """Return the exterior edges of the union of the component boxes."""
+        xs = sorted({x for box in self for x in (box.min_x, box.max_x)})
+        ys = sorted({y for box in self for y in (box.min_y, box.max_y)})
+        occupied = {
+            (i, j)
+            for i, (left, right) in enumerate(zip(xs, xs[1:]))
+            for j, (bottom, top) in enumerate(zip(ys, ys[1:]))
+            if any(box.overlaps(left, bottom, right, top, epsilon=0) for box in self)
+        }
+        segments = []
+        for i, j in occupied:
+            left, right = xs[i], xs[i + 1]
+            bottom, top = ys[j], ys[j + 1]
+            for neighbor, start, end in (
+                ((i - 1, j), (left, bottom), (left, top)),
+                ((i + 1, j), (right, bottom), (right, top)),
+                ((i, j - 1), (left, bottom), (right, bottom)),
+                ((i, j + 1), (left, top), (right, top)),
+            ):
+                if neighbor not in occupied:
+                    segments.append((start, end))
+        return tuple(segments)
 
     @property
     def is_empty(self) -> bool:

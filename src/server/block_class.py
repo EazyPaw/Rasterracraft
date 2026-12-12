@@ -102,6 +102,8 @@ class Block(ABC):
     light_source = 0
     Tags = []
     has_transparent_pixels = None  # None = 自动从纹理检测，也可手动覆盖为 True/False
+    silk_harvest = False
+    shears_harvest = False
     drops: tuple[BlockDrop, ...] | None = None
     # 世界方块单位中的纯渲染偏移；正 x 向右、正 y 向上。碰撞和逻辑坐标
     # 不受影响。渲染器按区块中实际最大偏移动态预留缓存边距。
@@ -127,6 +129,10 @@ class Block(ABC):
 
     def has_collision_box(self) -> bool:
         return bool(self.get_collision_box())
+
+    def get_selection_box(self) -> BlockCollisionBox:
+        """Return the local shape used for block picking and its outline."""
+        return self.get_collision_box() or FULL_BLOCK
 
     def get_name(self):
         return transkey(self.name)
@@ -327,26 +333,59 @@ class Block(ABC):
         ) >= tiers.get(self.required_tool_tier, 0)
 
     def get_drops(self, material):
-        if not self.can_harvest(material):
-            return []
+        return self.get_drop_stacks() if self.can_harvest(material) else []
+
+    def get_drop_stacks(self, fortune=0):
         from src.server.item_class import ItemStack
         from src.server.materials import get_block_item
 
         if self.drops is None:
-            return [ItemStack(get_block_item(self), 1)]
+            stack = ItemStack(get_block_item(self))
+            return [] if stack.is_empty() else [stack]
         return [drop.create_stack() for drop in self.drops]
 
     def get_explosion_drops(self):
-        from src.server.item_class import ItemStack
-        from src.server.materials import get_block_item
+        return self.get_drop_stacks()
 
-        if self.drops is None:
-            return [ItemStack(get_block_item(self), 1)]
-        return [drop.create_stack() for drop in self.drops]
+    def filter_explosion_drops(self, drops, chance):
+        import random
+
+        for stack in drops:
+            stack.amount = sum(random.random() <= chance for _ in range(stack.amount))
+        return drops
+
+    def get_harvest_drops(self, tool, tool_stack):
+        if not self.can_harvest(tool):
+            return [], 0
+
+        if tool_stack is not None:
+            silk_touch = self.silk_harvest and tool_stack.get_enchantment_level("silk_touch")
+            shears = self.shears_harvest and tool.name_id == "shears"
+            if silk_touch or shears:
+                from src.server.item_class import ItemStack
+                from src.server.materials import get_block_item
+
+                stack = ItemStack(get_block_item(self))
+                return ([] if stack.is_empty() else [stack]), 0
+
+            fortune = tool_stack.get_enchantment_level("fortune")
+            if fortune > 0:
+                return self.get_fortune_drops(tool, fortune), self.get_experience(tool)
+
+        return self.get_drops(tool), self.get_experience(tool)
+
+    def get_fortune_drops(self, tool, fortune):
+        # Keep existing mod overrides of get_drops working with enchanted tools.
+        if type(self).get_drops is not Block.get_drops:
+            return self.get_drops(tool)
+        return self.get_drop_stacks(fortune)
 
     def get_experience(self, material) -> int:
         if not self.can_harvest(material):
             return 0
+        return self.get_explosion_experience()
+
+    def get_explosion_experience(self) -> int:
         import random
 
         bounds = BLOCK_EXPERIENCE.get(self.block_id)
