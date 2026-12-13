@@ -661,7 +661,7 @@ class LAVA(FluidBlock):
         world = self.location.world
         if not game_rule_enabled(world, "doFireTick", legacy_attribute="do_fire_tick"):
             return
-        from .fire import FIRE, _adjacent, fire_odds
+        from .fire import FIRE, _adjacent
 
         x, y, z = self.location.x, self.location.y, self.location.z
         rise = random.randrange(3)
@@ -674,7 +674,7 @@ class LAVA(FluidBlock):
                     return
                 block = world.get_block(x, y, z)
                 if block.block_id == "air" and any(
-                    fire_odds(world.get_block(*pos))[0] for pos in _adjacent(x, y, z)
+                    world.get_block(*pos).flame_odds > 0 for pos in _adjacent(x, y, z)
                 ):
                     world.set_block(FIRE(), x, y, z)
                     return
@@ -685,7 +685,7 @@ class LAVA(FluidBlock):
                 px = x + random.randrange(-1, 2)
                 pz = z + random.randrange(-1, 2)
                 if (world.is_position_loaded(px, y + 1, pz)
-                        and fire_odds(world.get_block(px, y, pz))[0]
+                        and world.get_block(px, y, pz).flame_odds > 0
                         and world.get_block(px, y + 1, pz).block_id == "air"):
                     world.set_block(FIRE(), px, y + 1, pz)
 

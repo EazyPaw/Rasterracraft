@@ -93,7 +93,7 @@ class Compositor:
         self.atmosphere_target = self.shaft_target = None
         self.atmosphere_fbo = self.shaft_fbo = None
         self.occlusion_program = self.occlusion_vao = self.occlusion_target = self.occlusion_fbo = None
-        self.water_target = None
+        self.water_target = self.emitter_target = None
         self.fluid_target = None
         self.fog_target = None
         self.fog_seed = None
@@ -119,6 +119,7 @@ class Compositor:
             self.program["fluidFrames"].value = 8
             self.program["fogTexture"].value = 9
             self.program["occluderTexture"].value = 12
+            self.program["emitterTexture"].value = 10
             self.atmosphere_program = self.ctx.program(vertex_shader=VERTEX,
                 fragment_shader=Path(__file__).with_name("atmosphere.frag").read_text(encoding="utf-8"))
             self.shaft_program = self.ctx.program(vertex_shader=VERTEX,
@@ -435,6 +436,16 @@ class Compositor:
             self.upload(3, lighting.glow_low, linear=True)
             self.upload(13, lighting.access_low, linear=True)
             self.upload(15, lighting.wet_low)
+            mask = lighting.emitter_mask
+            mask_size = (mask.shape[1], mask.shape[0])
+            if self.emitter_target is None or self.emitter_target.size != mask_size:
+                replacement = self.ctx.texture(mask_size, 1, alignment=1)
+                replacement.filter = (moderngl.NEAREST, moderngl.NEAREST)
+                replacement.repeat_x = replacement.repeat_y = False
+                if self.emitter_target is not None:
+                    self.emitter_target.release()
+                self.emitter_target = replacement
+            self.emitter_target.write(mask, alignment=1)
             water = lighting.water_data
             size = (water.shape[1], water.shape[0])
             if self.water_target is None or self.water_target.size != size:
@@ -609,6 +620,8 @@ class Compositor:
             self.ctx.screen.use()
         self.ctx.viewport = (0, 0, *self.size)
         self.ctx.disable(moderngl.BLEND)
+        # Unit 10 is the cloud atlas during the atmosphere pass.
+        self.emitter_target.use(10)
         self.vao.render(mode=moderngl.TRIANGLE_STRIP)
         if profile:
             started = profile.detail("lumen.gl_composite", started)
@@ -668,7 +681,7 @@ class Compositor:
                          self.atmosphere_fbo, self.shaft_fbo, self.atmosphere_target, self.shaft_target,
                          self.atmosphere_vao, self.shaft_vao, self.atmosphere_program, self.shaft_program,
                          self.occlusion_fbo, self.occlusion_target, self.occlusion_vao, self.occlusion_program,
-                         self.water_target,
+                         self.water_target, self.emitter_target,
                          self.fluid_target,
                          self.fog_target,
                          self.block_vao, self.block_program, self.vao, self.buffer, self.program):

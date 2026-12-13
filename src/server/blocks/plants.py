@@ -27,8 +27,15 @@ class Plant(Block):
             self.location.world.break_block(self.location)
 
 
+class Flower(Plant):
+    flame_odds = 60
+    burn_odds = 100
+
+
 class GrassStain(Plant):
     # 需要更据生物群系染色的植物（草）
+    flame_odds = 60
+    burn_odds = 100
     _texture_cache = {}
 
     @client_method
@@ -92,6 +99,8 @@ class SHORT_GRASS(SeedDroppingGrass, GrassStain):
 
 class DoublePlantBottomMixin:
     top_block_id = None
+    flame_odds = 60
+    burn_odds = 100
 
     @staticmethod
     def _remove_double_plant_neighbor(location):
@@ -116,6 +125,8 @@ class DoublePlantBottomMixin:
 
 class DoublePlantTopMixin:
     bottom_block_id = None
+    flame_odds = 60
+    burn_odds = 100
     drops = ()
 
     def get_drop_stacks(self, fortune=0):
@@ -344,6 +355,7 @@ class CACTUS(Block):
 
 @register_block
 class VINE(GrassStain):
+    flame_odds = 15
     shears_harvest = True
     drops = ()
     block_id = "vine"

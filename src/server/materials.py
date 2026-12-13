@@ -2036,6 +2036,7 @@ class CHISELED_STONE_BRICKS(BlockItem):
     target_block_id = "chiseled_stone_bricks"
 
 
+@register_material
 class STICK(Material):
     name_id = "stick"
     name = "item.stick.name"

@@ -63,11 +63,11 @@ void main() {
     vec2 stars=floor(pixel/3);
     color+=step(.998,hash(stars))*pow(hash(stars+17),3)*night*(1-weather)*.65;
     if(rainbowStrength>.001) {
-        // A circle fitted to the viewport, with a sharp pixel core and soft glow.
-        float scale=min(resolution.x,resolution.y);
-        vec2 center=resolution*vec2(.5,.355);
-        float radius=scale*.275;
-        float width=max(3.0,scale*.008);
+        // Extend the original sky arc around the same center. The viewport
+        // and world geometry naturally hide parts of the full circle.
+        vec2 center=resolution*vec2(.5,.81);
+        float radius=resolution.y*.57;
+        float width=resolution.y*.008;
         float band=floor((radius-length(floor(pixel/4.0)*4.0+2.0-center))/width);
         const vec3 spectrum[7]=vec3[7](vec3(1,.29,.26),vec3(1,.60,.24),vec3(1,.88,.38),
             vec3(.39,.86,.48),vec3(.31,.68,1),vec3(.43,.43,.95),vec3(.72,.43,.89));

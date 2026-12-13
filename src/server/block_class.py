@@ -113,7 +113,7 @@ class Block(ABC):
     render_offset_blocks = (0.0, 0.0)
 
     def __init__(self, nbt=None):
-        # 方块应该带有的属性
+        # 每个方块应该独立带有的属性
         self.location = None
         if nbt:
             self.write_nbt(nbt)
@@ -141,6 +141,9 @@ class Block(ABC):
 
     def has_collision_box(self) -> bool:
         return bool(self.get_collision_box())
+
+    def has_solid_top_surface(self) -> bool:
+        return self.solid and self.get_collision_box() == FULL_BLOCK
 
     def get_selection_box(self) -> BlockCollisionBox:
         """Return the local shape used for block picking and its outline."""

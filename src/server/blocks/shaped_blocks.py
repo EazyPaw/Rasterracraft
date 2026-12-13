@@ -157,6 +157,9 @@ class SLABS(Block):
             return FULL_BLOCK
         raise ValueError(f"Unknown slab type {self.slab_type}")
 
+    def has_solid_top_surface(self) -> bool:
+        return self.slab_type in ("top", "double")
+
     @client_method
     def get_texture(self, size, client=None):
         size = max(1, int(round(size)))
@@ -210,6 +213,9 @@ class STAIRS(Block):
         super().write_nbt(nbt)
         self.half = self.half if self.half in ("bottom", "top") else "bottom"
         self.facing = 1 if int(self.facing) == 1 else -1
+
+    def has_solid_top_surface(self) -> bool:
+        return self.half == "top"
 
     def get_state_for_placement(
         self,

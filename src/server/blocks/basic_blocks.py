@@ -10,7 +10,7 @@ from src.server.utils import client_method
 from . import register_block
 from .barriers import FENCES, WALLS
 from .gravity import GravityBlock
-from .plants import Plant
+from .plants import Flower, Plant
 from .shaped_blocks import SLABS, STAIRS
 from .ores import Ore
 from .trees import Leaves, Log
@@ -131,8 +131,13 @@ class PODZOL(Block):
     Tags = [BlockTag.GRASS_BLOCKS]
 
 
+class WoodenPlank(Block):
+    flame_odds = 5
+    burn_odds = 20
+
+
 @register_block
-class OAK_PLANK(Block):
+class OAK_PLANK(WoodenPlank):
     block_id = "oak_planks"
     name = "tile.wood.oak.name"
     _texture_path = "blocks.planks_oak"
@@ -142,7 +147,7 @@ class OAK_PLANK(Block):
 
 
 @register_block
-class BIRCH_PLANK(Block):
+class BIRCH_PLANK(WoodenPlank):
     block_id = "birch_planks"
     name = "tile.wood.birch.name"
     _texture_path = "blocks.planks_birch"
@@ -152,7 +157,7 @@ class BIRCH_PLANK(Block):
 
 
 @register_block
-class SPRUCE_PLANK(Block):
+class SPRUCE_PLANK(WoodenPlank):
     block_id = "spruce_planks"
     name = "tile.wood.spruce.name"
     _texture_path = "blocks.planks_spruce"
@@ -162,7 +167,7 @@ class SPRUCE_PLANK(Block):
 
 
 @register_block
-class JUNGLE_PLANK(Block):
+class JUNGLE_PLANK(WoodenPlank):
     block_id = "jungle_planks"
     name = "tile.wood.jungle.name"
     _texture_path = "blocks.planks_jungle"
@@ -172,7 +177,7 @@ class JUNGLE_PLANK(Block):
 
 
 @register_block
-class ACACIA_PLANK(Block):
+class ACACIA_PLANK(WoodenPlank):
     block_id = "acacia_planks"
     name = "tile.wood.acacia.name"
     _texture_path = "blocks.planks_acacia"
@@ -182,7 +187,7 @@ class ACACIA_PLANK(Block):
 
 
 @register_block
-class DARK_OAK_PLANK(Block):
+class DARK_OAK_PLANK(WoodenPlank):
     block_id = "dark_oak_planks"
     name = "tile.wood.big_oak.name"
     _texture_path = "blocks.planks_big_oak"
@@ -192,6 +197,8 @@ class DARK_OAK_PLANK(Block):
 
 
 class WoodenFence(FENCES):
+    flame_odds = 5
+    burn_odds = 20
     break_sound = "dig.wood"
     hardness = 2.0
     blast_resistance = 3.0
@@ -265,16 +272,19 @@ class GLASS(Block):
     redstone_conducting = False
     drops = ()
 
+    def has_solid_top_surface(self) -> bool:
+        return False
+
 
 @register_block
-class POPPY(Plant):
+class POPPY(Flower):
     block_id = "poppy"
     name = "tile.flower2.poppy.name"
     _texture_path = "blocks.flower_rose"
 
 
 @register_block
-class DANDELION(Plant):
+class DANDELION(Flower):
     block_id = "dandelion"
     name = "tile.flower1.dandelion.name"
     _texture_path = "blocks.flower_dandelion"
@@ -470,9 +480,14 @@ class ICE(Block):
     hardness = 0.5
     preferred_tool = "pickaxe"
 
+    def has_solid_top_surface(self) -> bool:
+        return False
+
 
 @register_block
 class DEAD_BUSH(Plant):
+    flame_odds = 60
+    burn_odds = 100
     shears_harvest = True
     drops = ()
     block_id = "dead_bush"
@@ -574,28 +589,28 @@ class MELON(Block):
 
 
 @register_block
-class BLUE_ORCHID(Plant):
+class BLUE_ORCHID(Flower):
     block_id = "blue_orchid"
     name = "tile.flower2.blueOrchid.name"
     _texture_path = "blocks.flower_blue_orchid"
 
 
 @register_block
-class ALLIUM(Plant):
+class ALLIUM(Flower):
     block_id = "allium"
     name = "tile.flower2.allium.name"
     _texture_path = "blocks.flower_allium"
 
 
 @register_block
-class AZURE_BLUET(Plant):
+class AZURE_BLUET(Flower):
     block_id = "azure_bluet"
     name = "tile.flower2.houstonia.name"
     _texture_path = "blocks.flower_houstonia"
 
 
 @register_block
-class OXEYE_DAISY(Plant):
+class OXEYE_DAISY(Flower):
     block_id = "oxeye_daisy"
     name = "tile.flower2.oxeyeDaisy.name"
     _texture_path = "blocks.flower_oxeye_daisy"
@@ -614,6 +629,8 @@ class DIAMOND_BLOCK(Block):
 
 
 class WoodenSlab(SLABS):
+    flame_odds = 5
+    burn_odds = 20
     break_sound = "dig.wood"
     hardness = 2.0
     preferred_tool = "axe"
@@ -698,6 +715,8 @@ class RED_SANDSTONE_SLAB(SANDSTONE_SLAB):
 
 
 class WoodenStairs(STAIRS):
+    flame_odds = 5
+    burn_odds = 20
     break_sound = "dig.wood"
     hardness = 2.0
     preferred_tool = "axe"
@@ -834,6 +853,8 @@ class BROWN_MUSHROOM_BLOCK(Block):
 
 
 class ColoredWool(Block):
+    flame_odds = 30
+    burn_odds = 60
     break_sound = "dig.cloth"
 
 
@@ -852,6 +873,10 @@ class ColoredStainedGlass(Block):
     suffocating = False
     redstone_conducting = False
     drops = ()
+
+
+    def has_solid_top_surface(self) -> bool:
+        return False
 
 
 @register_block
@@ -1082,6 +1107,8 @@ class BRICKS(Block):
 
 @register_block
 class BOOKSHELF(Block):
+    flame_odds = 30
+    burn_odds = 20
     step_sound = "step.wood"
     silk_harvest = True
     block_id = "bookshelf"
@@ -1116,6 +1143,8 @@ class END_STONE(Block):
 
 @register_block
 class HAY_BLOCK(Block):
+    flame_odds = 60
+    burn_odds = 20
     step_sound = "step.grass"
     block_id = "hay_block"
     name = "tile.hayBlock.name"
@@ -1260,6 +1289,9 @@ class SOUL_SAND(Block):
     preferred_tool = "shovel"
     speed_factor = 0.4
     collision_box = BlockCollisionBox.from_box(0, 0, 1, 14 / 16)
+
+    def has_solid_top_surface(self) -> bool:
+        return True
 
 
 @register_block

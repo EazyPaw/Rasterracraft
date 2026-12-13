@@ -19,6 +19,7 @@ EMISSION = {
 
 HALO_RADIUS = 5
 ATLAS_STEP = 4
+EMITTER_PIXELS = 16
 
 
 def block_at(world, x, y, z=0):
@@ -51,6 +52,7 @@ class VoxelLighting:
         self.rebuild_ms = 0.0
         self.shadow_low = self.glow_low = None
         self.access_low = None
+        self.emitter_mask = None
         self.water_data = None
         self.wet_low = None
         self.wet_faces = []
@@ -88,6 +90,7 @@ class VoxelLighting:
         self.shadow = self.glow = None
         self.shadow_low = self.glow_low = None
         self.access_low = None
+        self.emitter_mask = None
         self.water_data = None
         self.wet_low = None
         self.wet_faces.clear()
@@ -163,7 +166,7 @@ class VoxelLighting:
         glow = pygame.Surface(shadow.get_size())
         foreground = np.zeros((nx, ny), dtype=bool)
         occupancy = np.zeros((nx, ny), dtype=bool)
-        emissive = np.zeros((nx, ny), dtype=np.uint8)
+        source_mask = None
         front_plane = np.zeros((nx, ny), dtype=np.uint8)
         blocks = {}
         emitters = []
@@ -200,9 +203,16 @@ class VoxelLighting:
                         wet.set_at((ix, ny-1-iy), (255, 0, 0, 255))
                         wet_faces.append((x, y))
                 light_level = visible.light_source
-                if light_level > 0:
-                    emissive[ix, iy] = 255
                 if light_level > 0 and settings["bloom"]:
+                    if gpu:
+                        sprite = visible.get_texture(EMITTER_PIXELS)
+                        if sprite is not None:
+                            if source_mask is None:
+                                source_mask = pygame.Surface((nx*EMITTER_PIXELS, ny*EMITTER_PIXELS), pygame.SRCALPHA, 32)
+                            offset_x, offset_y = visible.render_offset_blocks
+                            dest = (ix*EMITTER_PIXELS + round(offset_x*EMITTER_PIXELS),
+                                    (ny-iy)*EMITTER_PIXELS - sprite.get_height() - round(offset_y*EMITTER_PIXELS))
+                            source_mask.blit(sprite, dest, special_flags=pygame.BLEND_RGBA_MAX)
                     above = block_at(world, x, y + 1, 0 if visible is front else 1)
                     # A lava ocean needs one source per few exposed tiles,
                     # rather than hundreds of identical overlapping lights.
@@ -330,9 +340,8 @@ class VoxelLighting:
         field[:,:,1] = solar_visibility[:,::-1]
         field[:,:,2] = front_plane[:,::-1]
         del field
-        source_mask = pygame.surfarray.pixels_alpha(self.access_low)
-        source_mask[:] = emissive[:, ::-1]
-        del source_mask
+        self.emitter_mask = (np.ascontiguousarray(pygame.surfarray.array_alpha(source_mask).T)
+                             if source_mask is not None else np.zeros((1, 1), dtype=np.uint8))
         self.shadow_low = shadow
         self.glow_low = glow
         if not gpu:

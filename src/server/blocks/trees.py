@@ -10,6 +10,8 @@ from .plants import Plant
 
 
 class Leaves(Block):
+    flame_odds = 30
+    burn_odds = 60
     shears_harvest = True
     silk_harvest = True
     solid = True
@@ -117,6 +119,8 @@ class Leaves(Block):
 
 
 class Log(Block):
+    flame_odds = 5
+    burn_odds = 5
     break_sound = "dig.wood"
     hardness = 2.0
     preferred_tool = "axe"

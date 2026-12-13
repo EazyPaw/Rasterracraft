@@ -5,7 +5,7 @@ uniform sampler2D terrainTexture, sceneryTexture, shadowTexture, bloomTexture, g
 uniform sampler2D atmosphereTexture, shaftsTexture, waterTexture;
 uniform sampler2D underlayTexture, accessTexture;
 uniform sampler2D wetTexture;
-uniform sampler2D occluderTexture;
+uniform sampler2D occluderTexture, emitterTexture;
 uniform float rainStrength;
 uniform sampler2D fluidFrames;
 uniform float rainWaterEnabled, windStrength, thunderStrength;
@@ -197,10 +197,10 @@ vec3 scene(vec2 p) {
         color*=1-(1-light.g)*geometry*.23*shadowStrength*daylight;
         ivec2 cells=textureSize(accessTexture,0);
         ivec2 cell=min(ivec2(atlas*vec2(cells)),cells-1);
-        vec2 material=texelFetch(accessTexture,cell,0).ba;
-        frontPlane=material.x;
+        frontPlane=texelFetch(accessTexture,cell,0).b;
         // Keep the original texture contrast at the source and glow in its surroundings.
-        float halo=1-material.y*blocks.a*(1-terrain.a);
+        float sourceAlpha=texture(emitterTexture,atlas).r;
+        float halo=1-sourceAlpha*max(blocks.a,terrain.a);
         color+=texture(bloomTexture,atlas).rgb*halo;
     }
     if(environment==1) {

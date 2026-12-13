@@ -131,6 +131,8 @@ class Material:
                 or world.get_block(x, y, z).block_id != "air"):
             return False
         if not activate_nether_portal(world, x, y, z):
+            if not fire.can_survive_at(world, x, y, z):
+                return False
             world.set_block(fire, location)
             if world.get_block(location) is not fire:
                 return False

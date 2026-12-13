@@ -46,6 +46,8 @@ class DRAGON_EGG(GravityBlock):
         return self._teleport()
 
     def on_left_click(self, player):
+        if player.gamemode.name_id == 'creative':
+            return False
         return self._teleport()
 
     @classmethod
