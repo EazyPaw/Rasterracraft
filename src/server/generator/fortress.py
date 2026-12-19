@@ -277,17 +277,22 @@ class NetherFortressGenerator:
         rng = random.Random(f"{self.generator.seed}:fortress_loot:{x}:{y}:{z}")
         fill_loot_chest(block.inventory, rng, FORTRESS_LOOT, (2, 5))
 
+    def _placement_template(self, piece):
+        return self.templates[piece.template]
+
     def apply_chunk(self, world, rx, blocks):
         first, last = rx * 16, rx * 16 + 15
         for plan in self.plans_for_chunk(rx):
             for piece in plan.pieces:
+                if piece.x > last or piece.x + piece.width <= first:
+                    continue
                 loot = set()
                 for x, y, z in self.pool["pieces"][piece.template].get("loot_chests", []):
                     if piece.mirror_x:
                         x = piece.width - 1 - x
                     loot.add((piece.x + x, piece.y + y, z))
                 for x, y, z, entry in iter_structure_blocks(
-                    self.templates[piece.template], (piece.x, piece.y, 0),
+                    self._placement_template(piece), (piece.x, piece.y, 0),
                     x_bounds=(first, last), mirror_x=piece.mirror_x,
                 ):
                     if not 0 <= y < blocks.shape[1]:

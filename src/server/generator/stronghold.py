@@ -5,13 +5,14 @@ and each chunk places only its slice. No loaded terrain is queried by locate.
 """
 import json
 import random
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 from src.server.generator.chest_loot import fill_loot_chest
 from src.server.generator.fortress import NetherFortressGenerator, FortressPlan
 from src.server.generator.minecraft_like import MinecraftLike2D
 from src.server.generator.classic_flat import ClassicFlat
+from src.server.generator.stronghold_rooms import finish_room
 
 
 POOL_PATH = Path(__file__).resolve().parents[3] / "worldgen/stronghold.json"
@@ -52,6 +53,11 @@ class StrongholdGenerator(NetherFortressGenerator):
             enabled = enabled and "stronghold" in generator.settings.structures
         super().__init__(generator, height, enabled=enabled)
         self.max_height = height - 1
+        self._placement_template = lru_cache(maxsize=64)(self._placement_template)
+
+    def _placement_template(self, piece):
+        rng = random.Random(f"{self.generator.seed}:stronghold_room:{piece.x}:{piece.y}")
+        return finish_room(super()._placement_template(piece), piece.template, rng)
 
     @cached_property
     def pool(self):

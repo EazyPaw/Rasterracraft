@@ -966,6 +966,18 @@ class DARK_OAK_STAIRS(BlockItem):
 
 
 @register_material
+class IRON_BARS(BlockItem):
+    name_id = target_block_id = "iron_bars"
+    name = "tile.fenceIron.name"
+
+
+@register_material
+class STONE_BRICK_STAIRS(BlockItem):
+    name_id = target_block_id = "stone_brick_stairs"
+    name = "tile.stairsStoneBrickSmooth.name"
+
+
+@register_material
 class STONE_STAIRS(BlockItem):
     name_id = "stone_stairs"
     name = "tile.stairsStone.name"

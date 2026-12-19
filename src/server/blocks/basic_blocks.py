@@ -260,6 +260,20 @@ class COBBLESTONE_WALL(WALLS):
 
 
 @register_block
+class IRON_BARS(Block):
+    block_id = "iron_bars"
+    name = "tile.fenceIron.name"
+    _texture_path = "blocks.iron_bars"
+    hardness = 5.0
+    blast_resistance = 6.0
+    preferred_tool = "pickaxe"
+    requires_correct_tool = True
+    has_transparent_pixels = True
+    light_attenuation = 1
+    suffocating = redstone_conducting = False
+
+
+@register_block
 class GLASS(Block):
     silk_harvest = True
     block_id = "glass"
@@ -767,6 +781,15 @@ class DARK_OAK_STAIRS(WoodenStairs):
     block_id = "dark_oak_stairs"
     name = "tile.stairsWoodDarkOak.name"
     _texture_path = "blocks.planks_big_oak"
+
+
+@register_block
+class STONE_BRICK_STAIRS(StoneStairs):
+    block_id = "stone_brick_stairs"
+    name = "tile.stairsStoneBrickSmooth.name"
+    _texture_path = "blocks.stonebrick"
+    hardness = 1.5
+    blast_resistance = 6.0
 
 
 @register_block

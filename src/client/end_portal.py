@@ -65,24 +65,39 @@ def frame_texture(resources, size, eye, facing):
 
 def _build_frame(resources, size, eye, facing):
     size = max(1, size)
-    native = pygame.Surface((16, 16), pygame.SRCALPHA)
+    frame = pygame.Surface((size, size), pygame.SRCALPHA)
+
+    # Model UVs are in sixteenths even for high-resolution resource packs.
+    # Round shared edges once so fractional zoom cannot open a seam.
+    def face(texture, uv, bounds, fallback, rotation=0):
+        x0, y0, x1, y1 = (round(v * size / 16) for v in bounds)
+        dest = pygame.Rect(x0, y0, x1 - x0, y1 - y0)
+        if not dest:
+            return
+        if texture is None:
+            frame.fill(fallback, dest)
+            return
+        w, h = texture.get_size()
+        u, v, right, bottom = uv
+        left, top = int(u * w / 16), int(v * h / 16)
+        crop = texture.subsurface(left, top, max(1, round(right * w / 16) - left),
+                                  max(1, round(bottom * h / 16) - top))
+        if rotation:
+            crop = pygame.transform.rotate(crop, rotation)
+        frame.blit(pygame.transform.scale(crop, dest.size), dest)
+
     side = resources.get_texture_img("blocks.endframe_side")
     top = resources.get_texture_img("blocks.endframe_top")
-    if side is not None:
-        native.blit(pygame.transform.scale(side, (16, 16)), (0, 3))
-    else:
-        native.fill((71, 100, 77), (0, 3, 16, 13))
-    if top is not None:
-        native.blit(pygame.transform.scale(top, (16, 4)), (0, 3))
+    # Reserve four rows of the 13-high base for the foreshortened socket.
+    face(side, (0, 3, 16, 16), (0, 7, 16, 16), (71, 100, 77))
+    face(top, (0, 0, 16, 16), (0, 3, 16, 7), (42, 82, 68), 90 * facing)
+    if facing:
+        # The socket is almost symmetric. Mark its inward lip for placement.
+        x = 13 if facing > 0 else 2
+        face(top, (3, 3, 4, 4), (x, 4, x + 1, 6), (215, 224, 151))
     if eye:
         texture = resources.get_texture_img("blocks.endframe_eye")
-        if texture is not None:
-            native.blit(pygame.transform.scale(texture, (8, 4)), (4, 0))
-        else:
-            pygame.draw.ellipse(native, (58, 181, 146), (4, 0, 8, 4))
-        pygame.draw.rect(native, (7, 33, 29), (7, 0, 2, 3))
-    # Small inset on the inward edge makes creative placement direction visible.
-    if facing:
-        pygame.draw.line(native, (155, 182, 115),
-                         (13 if facing > 0 else 2, 4), (13 if facing > 0 else 2, 6))
-    return pygame.transform.scale(native, (size, size))
+        # The iris and the raised rim occupy separate islands on the atlas.
+        face(texture, (4, 0, 12, 3), (4, 6, 12, 7), (12, 51, 43))
+        face(texture, (4, 4, 12, 12), (4, 0, 12, 6), (58, 181, 146))
+    return frame
