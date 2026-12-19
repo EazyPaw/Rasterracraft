@@ -888,7 +888,7 @@ class World:
                 )
                 continue
             # EntityTracker in 1.8.9 tracks living mobs every three ticks.
-            # Keep simulation at 20 Hz and send hurt/attack/fuse transitions
+            # Keep simulation at 20 Hz and send hurt/attack/fuse/view transitions
             # immediately; stagger ordinary movement to avoid bursty ticks.
             tracking_ticks = getattr(entity, "_tracking_ticks", 0) + 1
             entity._tracking_ticks = tracking_ticks
@@ -899,6 +899,7 @@ class World:
                 getattr(entity, "powered", None),
                 getattr(entity, "climbing", None),
                 getattr(entity, "teleport_revision", None),
+                entity.front_view,
             )
             send_update = (
                 not hasattr(entity, "ai")
@@ -1313,7 +1314,10 @@ class World:
             self._restore_entities_for_chunk(rx)
             from src.server.entity_spawning import spawn_animals_for_chunk
 
-            spawn_animals_for_chunk(self, rx)
+            villages = ()
+            if isinstance(self.structure_generator, VillageGenerator):
+                villages = tuple(self.structure_generator.plans_for_chunk(rx))
+            spawn_animals_for_chunk(self, rx, villages=villages)
             return changed
 
     def _initialize_chunk_blocks(self, chunk: Chunk) -> None:

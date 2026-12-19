@@ -243,6 +243,7 @@ __marimo__/
 !/structures/
 /structures/*
 !/structures/nether_fortress/
+!/structures/village/
 !/tests/test_nether*.py
 !/tests/test_fortress_generation.py
 
@@ -270,3 +271,4 @@ __marimo__/
 !/assets/rasterracraft/sounds/
 /assets/rasterracraft/sounds/*
 !/assets/rasterracraft/sounds/enchanting/
+/tests/

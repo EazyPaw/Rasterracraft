@@ -6,6 +6,7 @@ from src.server.entity import Entity
 from src.server.block_class import PlacementContext
 from src.server.location import Location
 from src.server.inventory import (
+    close_open_inventory_containers,
     payload_to_stack,
     serialize_inventory,
     stack_to_payload,
@@ -411,7 +412,18 @@ def _dispatch_player_packet(packet: Packet, player: Player) -> None:
             if any(word in packet.name for word in ("Inventory", "Container", "Crafting")):
                 player.sync_inventory()
             return
-        SERVER_PACKET_DISPATCHER.dispatch_packet(packet, player)
+        inventory_action = packet.name.startswith(("Inventory", "Container", "Crafting", "Creative"))
+        merchant_open = inventory_action and any(
+            container_id.startswith("merchant:")
+            for container_id in tuple(getattr(player, "open_inventory_containers", ()))
+        )
+        if packet.name == "MerchantAction" or merchant_open:
+            from src.server.merchant import MERCHANT_LOCK
+
+            with MERCHANT_LOCK:
+                SERVER_PACKET_DISPATCHER.dispatch_packet(packet, player)
+        else:
+            SERVER_PACKET_DISPATCHER.dispatch_packet(packet, player)
     finally:
         # Reliable block updates are sent before the acknowledgment.
         _acknowledge_block_prediction(packet, player)
@@ -700,14 +712,7 @@ def _handle_chat_message(packet: dict, player: Player) -> None:
 
 @SERVER_PACKET_DISPATCHER.handler("ClientShutdown")
 def _handle_client_shutdown(packet: dict, player: Player) -> None:
-    for container in tuple(player.open_inventory_containers.values()):
-        owner = getattr(
-            container,
-            "owner_block",
-            getattr(container, "furnace", None),
-        )
-        if owner is not None:
-            owner.close_for(player)
+    close_open_inventory_containers(player)
     player.world.server.save_all(player, force=True)
     player.world.server.send_client_socket(
         player, make_packet("SaveComplete")
@@ -786,6 +791,27 @@ def _handle_close_chest(packet: dict, player: Player) -> None:
     chest = getattr(container, "chest", None)
     if chest is not None:
         chest.close_for(player)
+
+
+@SERVER_PACKET_DISPATCHER.handler("MerchantAction")
+def _handle_merchant_action(packet: dict, player: Player) -> None:
+    from src.server.merchant import MerchantInventory
+
+    container = player.get_inventory_container(str(packet.get("container", "")))
+    if not isinstance(container, MerchantInventory):
+        return
+    action = packet.get("action")
+    index = packet.get("index")
+    if action == "close":
+        container.close()
+    elif action == "select":
+        container.select(index)
+    elif type(packet.get("offer")) is not int or packet["offer"] != container.selected:
+        container.send()
+    elif action in ("cursor", "inventory", "drop"):
+        container.take_result(action)
+    elif action == "hotbar" and type(index) is int and 0 <= index < 9:
+        container.take_result("inventory", index)
 
 
 @SERVER_PACKET_DISPATCHER.handler("ContainerQuickMove")

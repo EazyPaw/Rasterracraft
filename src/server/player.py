@@ -18,6 +18,7 @@ from src.server.experience import (
 )
 from src.server.game_rules import game_rule_enabled
 from src.server.inventory import (
+    close_open_inventory_containers,
     Inventory,
     click_inventory_slot,
     place_into_inventory_slot,
@@ -1421,6 +1422,9 @@ class Player(Entity):
         self.tick_blocking()
         self.tick_bow_use()
         for container_id, container in tuple(self.open_inventory_containers.items()):
+            tick_container = getattr(container, "tick", None)
+            if callable(tick_container):
+                tick_container()
             owner = getattr(
                 container,
                 "owner_block",
@@ -1428,9 +1432,6 @@ class Player(Entity):
             )
             if owner is None:
                 continue
-            tick_container = getattr(container, "tick", None)
-            if callable(tick_container):
-                tick_container()
             if self.get_inventory_container(container_id) is None:
                 server = getattr(self.world, "server", None)
                 if server is not None:
@@ -1786,6 +1787,10 @@ class Player(Entity):
         if built_in is not None:
             return built_in
         container = self.open_inventory_containers.get(container_id)
+        can_use = getattr(container, "can_use", None)
+        if callable(can_use) and not can_use():
+            container.close()
+            return None
         owner = getattr(
             container,
             "owner_block",
@@ -1973,6 +1978,9 @@ class Player(Entity):
             external_id = screen.removeprefix("container:")
             external = self.get_inventory_container(external_id)
             if source_container_id == "inventory" and external is not None:
+                if getattr(external, "inventory_quick_move_only", False):
+                    slots = self.MAIN_TOP_LEFT_ORDER if source_slot < 9 else self.HOTBAR_LEFT_ORDER
+                    return self.inventory, slots
                 return external, tuple(range(len(external)))
             if source_container_id == external_id and external is not None:
                 return self.inventory, self.PLAYER_JAVA_RECEIVE_ORDER
@@ -2500,6 +2508,8 @@ class Player(Entity):
         previous_world = self.world
         if self.sleeping:
             self.stop_sleeping(reposition=False, sync=False)
+        if world is not None and world is not previous_world:
+            close_open_inventory_containers(self)
         self.x = x
         self.y = y
         self._step_distance = 0.0
@@ -2511,12 +2521,6 @@ class Player(Entity):
             for observer in tuple(server.players):
                 if observer is not self and observer.world is previous_world:
                     server.send_client_socket(observer, self, "EntityRemove")
-            for container_id, container in tuple(self.open_inventory_containers.items()):
-                owner = getattr(container, "owner_block", getattr(container, "furnace", None))
-                close_for = getattr(owner, "close_for", None)
-                if callable(close_for):
-                    close_for(self)
-                self.unregister_inventory_container(container_id)
             self.loading_regions.clear()
             self.client_loaded_regions.clear()
             self.initial_load_complete_sent = False

@@ -148,6 +148,8 @@ def _load_builtin_entities() -> None:
         spider,
         snow_ball,
         splash_potion,
+        villager,
+        witch,
         zombie,
         nether,
     )

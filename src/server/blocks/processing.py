@@ -4,7 +4,7 @@ import pygame
 
 from src.server.block_class import Block
 from src.server.brewing import BREW_TICKS, can_place_brewing_item, POTION_ITEMS, PotionContents
-from src.server.inventory import Inventory, restore_inventory, serialize_inventory
+from src.server.inventory import Inventory, close_open_inventory_containers, restore_inventory, serialize_inventory
 from src.server.utils import client_method
 
 from . import register_block
@@ -78,14 +78,7 @@ class TickingContainerBlock(Block):
             server.send_client_socket(player, packet, "Forward")
 
     def open_for(self, player) -> None:
-        for container in tuple(player.open_inventory_containers.values()):
-            owner = getattr(
-                container,
-                "owner_block",
-                getattr(container, "furnace", None),
-            )
-            if owner is not None and owner is not self:
-                owner.close_for(player)
+        close_open_inventory_containers(player, except_owner=self)
         player.register_inventory_container(self.container_id, self.inventory)
         self._viewers.add(player)
         server = getattr(self.location.world, "server", None)

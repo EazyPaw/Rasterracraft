@@ -39,6 +39,7 @@ from src.server.text import (
 
 from .block import BlockRenderMixin
 from .constants import BLOCK_TINT_COLOR_STEP
+from .crosshair import Crosshair
 from .render_utils import (
     cyclic_lerp_color,
     lerp_color,
@@ -118,6 +119,9 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         self._shader_mode = shader_mode
         self._shader_failed = False
         self._frame_effect_strengths = (0.0, 0.0, 0.0)
+        self._crosshair = Crosshair(pygame.image.load(
+            "assets/minecraft/textures/gui/sprites/hud/crosshair.png"
+        ))
         self._configure_display(
             (self.SCREEN_WIDTH, self.SCREEN_HEIGHT),
             use_shader=shader_mode == "always",
@@ -259,6 +263,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         use_shader = bool(use_shader) and self._shader_mode != "off"
         use_shader = use_shader and not self._shader_failed
 
+        self._crosshair.release()
         old_shader = self._status_effect_shader
         dragon_drawer = getattr(self, "_dragon_mesh_renderer", None)
         if dragon_drawer is not None:
@@ -1175,6 +1180,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     self._present_shader_frame(self._frame_effect_strengths)
                     if mark:
                         mark("composite")
+                self._draw_game_cursor(in_game)
                 pygame.display.flip()
                 if mark:
                     mark("display_flip")
@@ -1196,6 +1202,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
             except RenderBackendError:
                 self.running = False
                 self.client.shutdown()
+                self._crosshair.release()
                 self.extensions.run("display_reset", self)
                 pygame.quit()
                 raise
@@ -1209,6 +1216,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
 
         # 退出按钮会在后台继续完成存档和线程清理。pygame
         # 由创建并驱动窗口的渲染主线程关闭，避免跨线程退出死锁。
+        self._crosshair.release()
         if self.client.is_shutting_down:
             self.extensions.drain()
             pygame.quit()
@@ -1272,6 +1280,27 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         gui.on_close()
 
     # ===================== 玩家与交互 =====================
+
+    def _draw_game_cursor(self, in_game: bool) -> None:
+        show_crosshair = (
+            in_game
+            and not self.client.world_loading
+            and self.client.game_manager.ing_mouse_lock == 0
+            and self._window_focused
+            and pygame.mouse.get_focused()
+        )
+        show_system_cursor = not show_crosshair
+        if pygame.mouse.get_visible() != show_system_cursor:
+            pygame.mouse.set_visible(show_system_cursor)
+        if not show_crosshair:
+            return
+
+        self._crosshair.set_scale(self.gui_scale * 0.75)
+        position = pygame.mouse.get_pos()
+        if self._status_effect_shader is not None and not self._shader_is_offscreen:
+            self._crosshair.draw_gl(self._status_effect_shader.ctx, position)
+        elif self._window_surface is not None:
+            self._crosshair.draw(self._window_surface, position)
 
     def draw_player(self) -> None:
         """绘制玩家实体。"""

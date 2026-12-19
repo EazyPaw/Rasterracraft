@@ -3,7 +3,7 @@ import random
 import uuid
 
 from src.server.enchanting import JavaRandom, anvil_result, table_offers
-from src.server.inventory import Inventory, serialize_inventory
+from src.server.inventory import Inventory, close_open_inventory_containers, serialize_inventory
 from src.server.item_class import EmptyItemStack, ItemStack
 from src.server.materials import get_material_by_id
 
@@ -196,10 +196,7 @@ class WorkstationBlockMixin:
         super().__init__(nbt)
 
     def on_right_click(self, player):
-        for container in tuple(player.open_inventory_containers.values()):
-            owner = getattr(container, "owner_block", getattr(container, "furnace", None))
-            if owner is not None:
-                owner.close_for(player)
+        close_open_inventory_containers(player)
         session = WorkstationInventory(self, player)
         self._viewers.add(player)
         player.register_inventory_container(session.container_id, session)

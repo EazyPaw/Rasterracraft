@@ -25,6 +25,7 @@ from src.server import save_manager
 from src.server.commands import CommandExecutor
 from src.server.game_rules import GameRules, game_rule_enabled
 from src.server.inventory import (
+    close_open_inventory_containers,
     Inventory,
     normalize_inventory_payload,
     payload_to_stack,
@@ -1013,10 +1014,12 @@ class Server:
             "experience_level": int(getattr(player, "experience_level", 0)),
             "experience_total": int(getattr(player, "experience_total", 0)),
             "enchantment_seed": int(player.enchantment_seed),
+            # Preserve the existing save field for private menu inputs.
             "workstation_items": [
                 stack_to_payload(container[index])
                 for container in player.open_inventory_containers.values()
-                if hasattr(container, "kind") and hasattr(container, "owner_block")
+                if (getattr(container, "persist_player_inputs", False)
+                    or (hasattr(container, "kind") and hasattr(container, "owner_block")))
                 for index in range(2)
             ],
             "score": int(getattr(player, "score", 0)),
@@ -1498,10 +1501,7 @@ class Server:
         player.clear_breaking()
         player.clear_eating()
         player.stop_sleeping(reposition=True, sync=False)
-        for container in tuple(player.open_inventory_containers.values()):
-            owner = getattr(container, "owner_block", getattr(container, "furnace", None))
-            if owner is not None:
-                owner.close_for(player)
+        close_open_inventory_containers(player)
         self.save_all(player, force=True)
         # 广播离开消息（黄色，排除已离开的玩家）
         self.broadcast_chat(

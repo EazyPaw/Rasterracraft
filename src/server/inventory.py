@@ -117,6 +117,18 @@ def payload_to_stack(payload) -> ItemStack:
     return ItemStack(get_material_by_id(entry["id"]), entry["amount"], entry["nbt"])
 
 
+def close_open_inventory_containers(player, *, except_owner=None):
+    for container in tuple(player.open_inventory_containers.values()):
+        owner = getattr(container, "owner_block", getattr(container, "furnace", None))
+        if owner is not None:
+            if owner is not except_owner:
+                owner.close_for(player)
+        else:
+            close = getattr(container, "close", None)
+            if callable(close):
+                close()
+
+
 class Inventory:
     def __init__(self, max_slots: int = 9):
         self._items: list[ItemStack] = []

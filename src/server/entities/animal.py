@@ -15,11 +15,7 @@ from src.server.particles import HEART
 from src.server.utils import client_method
 
 
-class Animal(Entity):
-    tempt_items: frozenset[str] = frozenset()
-    panic_speed_modifier = 1.25
-    tempt_speed_modifier = 1.1
-    follow_parent_speed_modifier = 1.1
+class Ageable(Entity):
     breeding_cooldown_ticks = 6000
     baby_growth_ticks = 24000
 
@@ -28,8 +24,6 @@ class Animal(Entity):
         self.z = int(z)
         self.persistence_required = True
         self.age_ticks = 0
-        self.love_ticks = 0
-        self.love_cause_uuid: str | None = None
         self._adult_width = self.width
         self._adult_height = self.height
 
@@ -37,11 +31,10 @@ class Animal(Entity):
     def is_baby(self) -> bool:
         return self.age_ticks < 0
 
-    def finish_animal_init(self, ai_type) -> None:
+    def set_adult_dimensions(self) -> None:
         self._adult_width = float(self.width)
         self._adult_height = float(self.height)
         self._refresh_age_dimensions()
-        self.ai = ai_type(self)
 
     def _refresh_age_dimensions(self) -> None:
         scale = 0.5 if self.is_baby else 1.0
@@ -57,11 +50,44 @@ class Animal(Entity):
         if was_baby != self.is_baby:
             self._refresh_age_dimensions()
 
-    def update(self) -> None:
+    def tick_age(self) -> None:
         if self.age_ticks < 0:
             self.set_age(self.age_ticks + 1)
         elif self.age_ticks > 0:
             self.age_ticks -= 1
+
+    def spawn_heart_particles(self, count: int = 7) -> None:
+        spawner = getattr(self.world, "spawn_particle", None)
+        if callable(spawner):
+            spawner(
+                HEART(
+                    self.x + self.width * 0.5,
+                    self.y + self.height * 0.7,
+                    self.z,
+                    count=max(1, int(count)),
+                    motion=(0.0, 0.025),
+                    data={"position_spread": [self.width * 0.8, self.height * 0.35]},
+                )
+            )
+
+
+class Animal(Ageable):
+    tempt_items: frozenset[str] = frozenset()
+    panic_speed_modifier = 1.25
+    tempt_speed_modifier = 1.1
+    follow_parent_speed_modifier = 1.1
+
+    def __init__(self, x: float, y: float, world, z: int = 0):
+        super().__init__(x, y, world, z)
+        self.love_ticks = 0
+        self.love_cause_uuid: str | None = None
+
+    def finish_animal_init(self, ai_type) -> None:
+        self.set_adult_dimensions()
+        self.ai = ai_type(self)
+
+    def update(self) -> None:
+        self.tick_age()
         if self.love_ticks > 0:
             self.love_ticks -= 1
             if self.love_ticks % 10 == 0:
@@ -89,20 +115,6 @@ class Animal(Entity):
         self.love_ticks = max(0, int(data.get("love_ticks", 0)))
         cause = data.get("love_cause_uuid")
         self.love_cause_uuid = str(cause) if cause else None
-
-    def spawn_heart_particles(self, count: int = 7) -> None:
-        spawner = getattr(self.world, "spawn_particle", None)
-        if callable(spawner):
-            spawner(
-                HEART(
-                    self.x + self.width * 0.5,
-                    self.y + self.height * 0.7,
-                    self.z,
-                    count=max(1, int(count)),
-                    motion=(0.0, 0.025),
-                    data={"position_spread": [self.width * 0.8, self.height * 0.35]},
-                )
-            )
 
     @staticmethod
     def _player_is_creative(player) -> bool:

@@ -539,6 +539,28 @@ def _close_block_container_guis(client: "Client") -> None:
             client.render.close_gui(gui)
 
 
+@CLIENT_PACKET_DISPATCHER.handler("MerchantOpen")
+def _handle_merchant_open(packet: dict, client: "Client") -> None:
+    from src.client.GUI.inventory.merchant import Merchant
+
+    _close_block_container_guis(client)
+    client.render.show_gui(Merchant(client.render, packet))
+
+
+@CLIENT_PACKET_DISPATCHER.handler("MerchantUpdate")
+@CLIENT_PACKET_DISPATCHER.handler("MerchantClosed")
+def _handle_merchant_state(packet: dict, client: "Client") -> None:
+    from src.client.GUI.inventory.merchant import Merchant
+
+    for gui in list(client.render.drawing_GUIs):
+        if isinstance(gui, Merchant) and gui.container_id == packet["container"]:
+            if packet["__class__"] == "MerchantClosed":
+                gui._server_closed = True
+                client.render.close_gui(gui)
+            else:
+                gui.apply_update(packet)
+
+
 @CLIENT_PACKET_DISPATCHER.handler("WorkstationOpen")
 def _handle_workstation_open(packet: dict, client: "Client") -> None:
     from src.client.GUI.inventory.workstation import Workstation

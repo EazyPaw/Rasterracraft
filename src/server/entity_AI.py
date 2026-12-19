@@ -196,6 +196,7 @@ class JumpControl:
 
 class EntityAI:
     recalculate_interval = 2
+    front_view_when_idle = False
 
     def __init__(self, entity):
         self.entity = entity
@@ -232,9 +233,21 @@ class EntityAI:
         ) % self.recalculate_interval == 0
         self.target_selector.tick(recalculate)
         self.goal_selector.tick(recalculate)
+        look_target = self.look_control.wanted
         self.move_control.tick()
         self.look_control.tick()
         self.jump_control.tick()
+        if self.front_view_when_idle:
+            entity = self.entity
+            if look_target is None:
+                dx = entity.motion.x
+            else:
+                dx = look_target[0] - (entity.x + entity.width * 0.5)
+            if abs(dx) > (0.025 if look_target is None else 0.05):
+                entity.update_body_facing(dx)
+            else:
+                entity.update_body_facing(0)
+                entity.front_view = True
 
 
 class NearestPlayerTargetGoal(Goal):
@@ -691,10 +704,13 @@ class SheepAI(PassiveMobAI):
 
 
 class HostileMobAI(EntityAI):
+    target_goal_type = NearestPlayerTargetGoal
+    attack_goal_type = MeleeAttackGoal
+
     def register_goals(self) -> None:
-        self.target_selector.add(2, NearestPlayerTargetGoal(self))
+        self.target_selector.add(2, self.target_goal_type(self))
         self.goal_selector.add(0, FloatGoal(self))
-        self.goal_selector.add(2, MeleeAttackGoal(self))
+        self.goal_selector.add(2, self.attack_goal_type(self))
         self.goal_selector.add(7, RandomStrollGoal(self))
         self.goal_selector.add(8, LookAtPlayerGoal(self))
         self.goal_selector.add(8, RandomLookAroundGoal(self))
@@ -765,7 +781,22 @@ class HostileMobAI(EntityAI):
         return bool(callable(attack) and attack(target))
 
 
-class ZombieAI(HostileMobAI):
-    def register_goals(self) -> None:
+class ZombieTargetGoal(NearestPlayerTargetGoal):
+    def _nearest(self):
+        player = super()._nearest()
+        if player is not None:
+            return player
+        world = self.entity.world
+        with world._entities_lock:
+            entities = tuple(world.entities.values())
+        return min((entity for entity in entities
+                    if entity.entity_id == "villager" and self.ai.can_target(entity)),
+                   key=self.ai.distance_squared_to, default=None)
 
-        super().register_goals()
+
+class ZombieAI(HostileMobAI):
+    target_goal_type = ZombieTargetGoal
+
+    def get_target(self):
+        target = super().get_target()
+        return target if target is not None else self.entity.world.entities.get(self.entity.target_uuid)

@@ -73,7 +73,8 @@ def _default_uv(corners, direction):
     return u.min(), v.min(), u.max(), v.max()
 
 
-def _paint_face(canvas, depth_buffer, texture, points, uv):
+def paint_textured_face(canvas, depth_buffer, texture, points, uv):
+    """Draw an affine quad using normalized UVs and a depth buffer."""
     origin = points[0]
     right = points[3] - origin
     down = points[1] - origin
@@ -96,7 +97,7 @@ def _paint_face(canvas, depth_buffer, texture, points, uv):
         return
     coords = uv[0] + u[..., None] * (uv[3] - uv[0]) + v[..., None] * (uv[1] - uv[0])
     source_size = np.array(texture.shape[:2])
-    index = np.clip((coords * source_size / 16).astype(int), 0, source_size - 1)
+    index = np.clip((coords * source_size).astype(int), 0, source_size - 1)
     pixels = texture[index[..., 0], index[..., 1]]
     visible &= pixels[..., 3] != 0
     canvas[region][visible] = pixels[visible]
@@ -231,7 +232,7 @@ class BlockModelProjector:
                                     pygame.surfarray.array_alpha(texture)))
                    for name, texture in textures.items()}
         for name, points, uv in faces:
-            _paint_face(canvas, depth, samples[name], points * (native_size / 16), uv)
+            paint_textured_face(canvas, depth, samples[name], points * (native_size / 16), uv / 16)
         surface = pygame.image.frombytes(canvas.transpose(1, 0, 2).tobytes(),
                                          (native_size, native_size), "RGBA")
         result = pygame.transform.scale(surface, (size, size)) if size != native_size else surface

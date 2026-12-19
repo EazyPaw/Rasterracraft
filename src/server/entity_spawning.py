@@ -76,12 +76,20 @@ def _can_fit(world, entity) -> bool:
     return True
 
 
-def spawn_animals_for_chunk(world, rx: int) -> list:
+def spawn_animals_for_chunk(world, rx: int, *, villages=()) -> list:
     if bool(getattr(world, "disable_mob_generation", False)) or world.id_name in {"nether", "end"}:
         return []
     rng = random.Random(f"{world.seed}:{world.id_name}:{int(rx)}:initial_animals")
     probability = _creature_probability(world, rx)
     spawned = []
+    # Structure animals belong to the new chunk, independently of the natural
+    # herd roll. Check the final blocks after all structures have been applied.
+    for plan in villages:
+        for entity in world.structure_generator.entities_for_chunk(world, plan, rx):
+            if _can_fit(world, entity):
+                world.spawn_entity(entity)
+                spawned.append(entity)
+
     group_count = 0
     while group_count < MAX_GENERATION_GROUPS and rng.random() < probability:
         group_count += 1
@@ -93,6 +101,8 @@ def spawn_animals_for_chunk(world, rx: int) -> list:
                 block_x = max(
                     rx * 16, min(rx * 16 + 15, group_origin + rng.randint(-4, 4))
                 )
+                if any(plan.x_min <= block_x <= plan.x_max for plan in villages):
+                    continue
                 spawn_y = _surface_y(world, block_x, 0)
                 if spawn_y is None:
                     continue
@@ -118,7 +128,7 @@ FORTRESS_MONSTER_WEIGHTS = (("blaze", 10), ("zombie_pigman", 5),
 # the old separate six-endermen-per-player spawner is intentionally gone.
 OVERWORLD_MONSTER_WEIGHTS = (("spider", 100), ("zombie", 100),
                              ("skeleton", 100), ("creeper", 100), ("enderman", 10))
-OVERWORLD_MONSTERS = frozenset(key for key, _ in OVERWORLD_MONSTER_WEIGHTS)
+OVERWORLD_MONSTERS = frozenset(key for key, _ in OVERWORLD_MONSTER_WEIGHTS) | {"zombie_villager", "witch"}
 MONSTER_CAP_2D = 12
 MONSTER_SPAWN_INTERVAL = 20
 MAX_MONSTERS_PER_PASS = 2
@@ -246,6 +256,7 @@ def tick_monster_spawning(world):
         for _pack in range(3):
             x = origin_x
             entity_id = None
+            baby_zombie_villager = False
             for _attempt in range(4):
                 x += random.randrange(6) - random.randrange(6)
                 if not world.is_chunk_loaded(x // 16):
@@ -263,9 +274,15 @@ def tick_monster_spawning(world):
                     entity_id = ("enderman" if world.id_name == "end" else
                                  random.choices([k for k, _ in OVERWORLD_MONSTER_WEIGHTS],
                                                 [w for _, w in OVERWORLD_MONSTER_WEIGHTS])[0])
+                    if entity_id == "zombie" and random.random() < 0.05:
+                        entity_id = "zombie_villager"
+                        baby_zombie_villager = random.random() < 0.05
                 if not _spawn_ground_valid(world, x, y) or not _monster_light_valid(world, x, y):
                     continue
                 entity = create_entity(entity_id, x + 0.5, y, world, 0)
+                if baby_zombie_villager:
+                    entity.set_age(-24000)
+                    entity.x = x + 0.5
                 entity.x -= entity.width / 2
                 if y + entity.height >= world.attribute.MAX_BUILD_HEIGHT:
                     continue

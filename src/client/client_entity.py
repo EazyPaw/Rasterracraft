@@ -309,6 +309,10 @@ class ClientEntity:
         self.orb_age = max(0, int(packet.get("orb_age", self.orb_age)))
         self.orb_count = max(1, int(packet.get("orb_count", self.orb_count)))
         self.is_baby = bool(packet.get("is_baby", self.is_baby))
+        if "profession" in packet:
+            self.profession = int(packet["profession"])
+        if "converting" in packet:
+            self.converting = bool(packet["converting"])
         self.age_scale = float(packet.get("age_scale", self.age_scale))
         self.flap_speed = float(packet.get("flap_speed", self.flap_speed))
         self.sheared = bool(packet.get("sheared", self.sheared))

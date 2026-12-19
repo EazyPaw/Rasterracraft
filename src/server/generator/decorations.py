@@ -425,6 +425,12 @@ class DecorationMixin(NoiseMixin):
                 return self._block(config.leaves)
         return None
 
+    def set_tree_filter(self, allow: Callable[[int, int], bool] | None) -> None:
+        """Filter whole trees at their roots, including crowns in other chunks."""
+        self._tree_filter = allow
+        self._tree_column_cache.clear()
+        self._tree_presence_cache.clear()
+
     def _tree_at_column(self, x: int, z: int = 1):
         cache = getattr(self, "_tree_column_cache", None)
         key = (x, z)
@@ -450,6 +456,13 @@ class DecorationMixin(NoiseMixin):
             return cache[key]
 
         result = self._compute_has_tree_at(x, surface_y, profile, z)
+        allow = getattr(self, "_tree_filter", None)
+        if result and allow is not None:
+            # Bent acacia branches reach two columns beyond the trunk before
+            # their three-block crown starts.
+            shape = self.tree_configs[profile.tree].shape
+            radius = {"acacia": 5, "jungle": 3, "dark_oak": 3}.get(shape, 2)
+            result = allow(x, radius)
         if cache is not None:
             cache[key] = result
         return result

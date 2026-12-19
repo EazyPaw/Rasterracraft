@@ -2,7 +2,7 @@ import pygame
 
 from src.server.block_class import Block
 from src.server.block_collision import BlockCollisionBox
-from src.server.inventory import Inventory
+from src.server.inventory import Inventory, close_open_inventory_containers
 from src.server.utils import client_method
 
 from . import register_block
@@ -420,16 +420,7 @@ class CHEST(Block):
         if self.location is None or self._is_blocked():
             return False
         container_id = self.container_id
-        for open_id, container in tuple(player.open_inventory_containers.items()):
-            if open_id == container_id:
-                continue
-            owner = getattr(
-                container,
-                "owner_block",
-                getattr(container, "furnace", None),
-            )
-            if owner is not None and owner is not self:
-                owner.close_for(player)
+        close_open_inventory_containers(player, except_owner=self)
         was_closed = not self._all_viewers()
         player.register_inventory_container(container_id, self._menu_inventory())
         for chest in self._ordered_chests():

@@ -2174,7 +2174,8 @@ class Entity:
             # Common drops receive an independent [0, Looting] bonus in 1.8.
             # Include zero-count base drops, which get_drops normally omits.
             eligible = {
-                "zombie": ("rotten_flesh",), "zombie_pigman": ("rotten_flesh", "gold_nugget"),
+                "zombie": ("rotten_flesh",), "zombie_villager": ("rotten_flesh",),
+                "zombie_pigman": ("rotten_flesh", "gold_nugget"),
                 "skeleton": ("bone", "arrow"), "wither_skeleton": ("bone", "coal"),
                 "spider": ("string",), "cave_spider": ("string",),
                 "creeper": ("gunpowder",), "enderman": ("ender_pearl",),
