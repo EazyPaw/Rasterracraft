@@ -81,7 +81,7 @@ def ray_box_distance(origin, direction, bounds, reach):
     return entry
 
 
-def pick_source_water(player, context):
+def pick_source_water(player, context, *, include_lava=False):
     """Resolve the first water source or obstructing block along the use ray."""
     direction = context.ray_direction if context else (0.0, 0.0)
     length = math.hypot(*direction)
@@ -105,7 +105,7 @@ def pick_source_water(player, context):
         for y in range(max(0, math.floor(min(origin[1], end_y))),
                        min(world.attribute.MAX_BUILD_HEIGHT, math.floor(max(origin[1], end_y)) + 1)):
             block = world.get_block(x, y, z)
-            if block.block_id == "water" and block.is_source:
+            if (block.block_id == "water" or include_lava and block.block_id == "lava") and block.is_source:
                 hit = ray_box_distance(origin, direction, (x, y, x + 1, y + 1), reach)
                 if hit is not None and (nearest_water is None or hit < nearest_water[0]):
                     nearest_water = hit, block

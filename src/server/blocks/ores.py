@@ -37,6 +37,33 @@ class LAPIS_ORE(Ore):
 
 @register_block
 class REDSTONE_ORE(Ore):
+    ticks = 0
+    pending = 0
+
+    @property
+    def circuit(self):
+        return self.ticks > 0
+
+    def _activate(self):
+        from .redstone import update
+        loc = self.location
+        if loc is not None and hasattr(loc.world, "redstone"):
+            update(self, light_source=9)
+            self.ticks = 30
+            loc.world.redstone.replace((loc.x, loc.y, loc.z), self)
+
+    def on_left_click(self, player):
+        self._activate()
+        return False
+
+    def on_right_click(self, player):
+        self._activate()
+        return False
+
+    def on_fallen_on(self, entity, fall_distance):
+        self._activate()
+        return super().on_fallen_on(entity, fall_distance)
+
     block_id = "redstone_ore"
     name = "tile.oreRedstone.name"
     _texture_path = "blocks.redstone_ore"

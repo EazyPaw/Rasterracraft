@@ -40,7 +40,7 @@ class NetherMobSkeleton(EntitySkeleton):
     GHAST_TENTACLE_LENGTHS = (2.0, 2.75, 2.25, 3.5, 2.5)
     TEXTURES = {"ghast": "entity.ghast.ghast", "blaze": "entity.blaze",
                 "magma_cube": "entity.slime.magmacube", "fireball": "items.fireball",
-                "small_fireball": "items.fireball"}
+                "small_fireball": "items.fireball", "slime": "entity.slime.slime"}
 
     @client_method
     def __init__(self, entity, client=None):
@@ -62,6 +62,15 @@ class NetherMobSkeleton(EntitySkeleton):
             rod = self.texture.subsurface((2, 18, 2, 8)).copy()
             for i in range(12):
                 self._parts.append((rod, (0.0, self.BLAZE_ROD_RINGS[i // 4][0], 0.14, 0.5)))
+        elif entity.entity_id == "slime":
+            self._slime_ground = entity.on_ground
+            self._squish_start = -1.
+            face = self.texture.subsurface((8, 8, 8, 8)).copy()
+            face.blit(self.texture, (1, 1), (6, 22, 6, 6))
+            face.blit(self.texture, (1, 2), (34, 6, 2, 2))
+            face.blit(self.texture, (5, 2), (34, 2, 2, 2))
+            face.blit(self.texture, (4, 5), (33, 9, 1, 1))
+            self._parts.append((face, (0, 0, entity.width, entity.height)))
         elif entity.entity_id == "magma_cube":
             for row in range(8):
                 uv = (32, 18 if row == 2 else 27, 8, 1) if row in (2, 3) else (8, 8 + row, 8, 1)
@@ -84,6 +93,18 @@ class NetherMobSkeleton(EntitySkeleton):
             base_y, radius, speed, phase = self.BLAZE_ROD_RINGS[ring]
             x = self.entity.width / 2 - width / 2 + math.cos(t * speed + phase + rod * math.pi / 2) * radius
             y = base_y + math.cos(t * (10 if ring == 2 else 5) + rod * 0.5 + phase) / 16
+        elif self.entity.entity_id == "slime":
+            if self.entity.on_ground != self._slime_ground:
+                self._slime_ground = self.entity.on_ground
+                self._squish_start = t
+            age = t - self._squish_start
+            if age < .38:
+                # Keep the feet and horizontal centre anchored as the body rebounds.
+                amplitude = -.32 if self._slime_ground else .28
+                stretch = 1 + amplitude * math.exp(-9 * age) * math.cos(19 * age)
+                x += width * (1 - 1 / stretch) / 2
+                width /= stretch
+                height *= stretch
         elif self.entity.entity_id == "magma_cube" and not self.entity.on_ground:
             y += (7 - index) * min(0.08, abs(self.entity.motion.y) * 0.12)
         return x, y, width, height

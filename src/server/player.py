@@ -1787,6 +1787,11 @@ class Player(Entity):
         if built_in is not None:
             return built_in
         container = self.open_inventory_containers.get(container_id)
+        cart = getattr(container, "owner_entity", None)
+        if cart is not None and (cart.removed or cart.world is not self.world
+                                 or (cart.x-self.x)**2 + (cart.y-self.y)**2 > 64):
+            cart.close_for(self)
+            return None
         can_use = getattr(container, "can_use", None)
         if callable(can_use) and not can_use():
             container.close()
@@ -1824,6 +1829,8 @@ class Player(Entity):
                 viewers = getattr(block, "_viewers", None)
                 if viewers is not None:
                     viewers.discard(self)
+                    if block.block_id == "trapped_chest":
+                        block._update_trapped_power()
             return None
         refresh = getattr(container, "refresh", None)
         if callable(refresh):
@@ -2190,11 +2197,17 @@ class Player(Entity):
         else:
             self.sync_inventory()
             return
-        for index in inputs:
-            self.crafting_grid[index].reduce_amount(1)
-            if self.crafting_grid[index].is_empty():
-                self.crafting_grid[index] = EmptyItemStack()
+        self._consume_recipe(inputs)
         self.sync_inventory()
+
+    def _consume_recipe(self, inputs):
+        from src.server.materials import BUCKET
+        for index in inputs:
+            ingredient = self.crafting_grid[index]
+            milk = ingredient.material.name_id == "milk_bucket"
+            ingredient.reduce_amount(1)
+            if ingredient.is_empty():
+                self.crafting_grid[index] = ItemStack(BUCKET()) if milk else EmptyItemStack()
 
     def crafting_quick_take(self, width: int = 2, height: int = 2) -> None:
         from src.server.crafting import find_recipe
@@ -2219,10 +2232,7 @@ class Player(Entity):
             moving = Inventory.copy_stack(result)
             if self.inventory.insert_stack(moving, slots) != result.amount:
                 break
-            for index in inputs:
-                self.crafting_grid[index].reduce_amount(1)
-                if self.crafting_grid[index].is_empty():
-                    self.crafting_grid[index] = EmptyItemStack()
+            self._consume_recipe(inputs)
         self.sync_inventory()
 
     def crafting_close(self) -> None:

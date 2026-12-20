@@ -20,10 +20,19 @@ class Chest(Backpack):
         self.chest_rows = 6 if rows == 6 else 3
         self._background_height = 114 + self.chest_rows * 18
         self.inventory_offset = (7, self.chest_rows * 18 + 30)
+        self.machine = packet.get("machine")
+        self.chest_cols = 9
+        if self.machine in ("hopper", "dropper", "dispenser"):
+            hopper = self.machine == "hopper"
+            self._texture_path = "gui.container.hopper" if hopper else "gui.container.dispenser"
+            self.chest_cols, self.chest_rows = (5, 1) if hopper else (3, 3)
+            self.chest_offset = (43, 19) if hopper else (61, 16)
+            self.inventory_offset = (7, 50) if hopper else (7, 83)
+            self._background_height = 133 if hopper else 166
         super().__init__(render)
         del self.crafting_slots
         self.chest_slots = [
-            self._empty_stack() for _ in range(self.chest_rows * 9)
+            self._empty_stack() for _ in range(self.chest_rows * self.chest_cols)
         ]
         self.container_id = str(packet.get("container", ""))
         self.quick_move_screen = f"container:{self.container_id}"
@@ -34,10 +43,16 @@ class Chest(Backpack):
         if path is not None:
             return super().get_texture(size, client, path)
         size = float(size)
-        cache_key = (size, id(client.resources_manager), self.chest_rows)
+        cache_key = (size, id(client.resources_manager), self.chest_rows, self._texture_path)
         cached = self._background_cache.get(cache_key)
         if cached is not None:
             return cached
+        if self.machine:
+            panel = client.resources_manager.get_texture_img(self._texture_path)
+            scaled = pygame.transform.scale(panel.subsurface((0, 0, 176, self._background_height)),
+                                            (round(size*176), round(size*self._background_height)))
+            self._background_cache[cache_key] = scaled
+            return scaled
         original = client.resources_manager.get_texture_img(self._texture_path, True)
         if original.get_width() < 176 or original.get_height() < 222:
             return pygame.transform.scale(
@@ -114,7 +129,7 @@ class Chest(Backpack):
                 gui_y + (self.chest_offset[1] + row * self.slot_size) * scale,
             )
             for row in range(self.chest_rows)
-            for col in range(self.slot_cols)
+            for col in range(self.chest_cols)
         ]
 
     def _craft_slot_at_pos(self, pos):
@@ -165,7 +180,7 @@ class Chest(Backpack):
         translate = self.render.client.resources_manager.get_translation_key
         self.render.render_text(
             translate(
-                "container.chestDouble"
+                "container." + self.machine if self.machine else "container.chestDouble"
                 if self.chest_rows == 6
                 else "container.chest"
             ),
@@ -177,7 +192,7 @@ class Chest(Backpack):
             translate("container.inventory"),
             (
                 gui_x + 8 * scale,
-                gui_y + (self.chest_rows * 18 + 19) * scale,
+                gui_y + (self.inventory_offset[1] - 11) * scale,
             ),
             (64, 64, 64),
             font_size,

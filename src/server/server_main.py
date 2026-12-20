@@ -1349,6 +1349,7 @@ class Server:
                 world.unload_entities_in_chunks(unload_rxs)
                 for rx in unload_rxs:
                     world.regions.pop(rx, None)
+                    world.redstone.unload(rx)
 
     def _send_players_in_chunk_to_player(self, player: Player, rx: int):
         for other in self.players:

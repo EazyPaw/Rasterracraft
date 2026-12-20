@@ -431,11 +431,13 @@ class Compositor:
             started = profile.detail("lumen.gl_sections", started)
         terrain_rect = self.upload_layer(0, self.foreground)
         lighting = visual.lighting
-        if self.uploaded_atlas != lighting.key:
+        geometry_changed = self.uploaded_atlas is None or self.uploaded_atlas[0] != lighting.geometry_key
+        if geometry_changed:
             self.upload(2, lighting.shadow_low, linear=True)
-            self.upload(3, lighting.glow_low, linear=True)
             self.upload(13, lighting.access_low, linear=True)
             self.upload(15, lighting.wet_low)
+        if self.uploaded_atlas != lighting.key:
+            self.upload(3, lighting.glow_low, linear=True)
             mask = lighting.emitter_mask
             mask_size = (mask.shape[1], mask.shape[0])
             if self.emitter_target is None or self.emitter_target.size != mask_size:
@@ -446,6 +448,8 @@ class Compositor:
                     self.emitter_target.release()
                 self.emitter_target = replacement
             self.emitter_target.write(mask, alignment=1)
+            self.uploaded_atlas = lighting.key
+        if geometry_changed:
             water = lighting.water_data
             size = (water.shape[1], water.shape[0])
             if self.water_target is None or self.water_target.size != size:
@@ -455,7 +459,6 @@ class Compositor:
                 self.water_target.filter = (moderngl.NEAREST, moderngl.NEAREST)
                 self.water_target.repeat_x = self.water_target.repeat_y = False
             self.water_target.write(water.tobytes())
-            self.uploaded_atlas = lighting.key
         if include_gui:
             self.update_gui(render._gui_surface)
         if self.shafts_active and self.occluders is not None:

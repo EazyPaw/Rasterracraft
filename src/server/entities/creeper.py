@@ -109,7 +109,11 @@ class Creeper(Entity):
         return True
 
     def get_drops(self):
-        return loot(("gunpowder", random.randint(0, 2)))
+        drops = loot(("gunpowder", random.randint(0, 2)))
+        if getattr(self.last_damage_source, "entity_id", None) in ("skeleton", "wither_skeleton"):
+            from src.server.materials import DISCS
+            drops.extend(loot(("music_disc_" + random.choice(DISCS), 1)))
+        return drops
 
     def get_synced_data(self):
         return {"swell_state": self.swell_state, "fuse_ticks": self.fuse_ticks,

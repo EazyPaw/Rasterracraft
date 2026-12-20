@@ -233,8 +233,11 @@ class World:
         self.dirty_chunks: set[int] = set()
         self._dirty_lock = threading.Lock()
         self.world_time = 0
+        from src.server.redstone import Redstone
+        self.redstone = Redstone(self)
         self.game_rules = game_rules if game_rules is not None else GameRules()
         self.entities: dict[str, Entity] = {}
+        self.hopper_carts = set()
         self._entities_lock = threading.RLock()
         self._legacy_saved_entities_by_chunk: dict[int, list[dict]] = {}
         self._unresolved_entities_by_chunk: dict[int, list[dict]] = {}
@@ -449,6 +452,7 @@ class World:
     def tick_block_entities(self) -> None:
         if self.structure_build_mode:
             return
+        self.redstone.tick()
         with self._ticking_blocks_lock:
             ticking = tuple(self._ticking_blocks)
         for block in ticking:
@@ -775,6 +779,11 @@ class World:
         entity_uuid = str(entity.uuid)
         with self._entities_lock:
             self.entities[entity_uuid] = entity
+            if entity.entity_id == "hopper_minecart":
+                self.hopper_carts.add(entity_uuid)
+            elif entity.entity_id == "item_frame":
+                self.redstone.frames[entity.cell] = entity
+                self.redstone.dirty.add(entity.cell)
         for player in self.server.players:
             if entity.is_tracked_by(player):
                 self.server.send_client_socket(player, entity, "EntitySpawn")
@@ -900,6 +909,10 @@ class World:
             ]
             for entity in removed:
                 self.entities.pop(str(entity.uuid), None)
+                self.hopper_carts.discard(str(entity.uuid))
+                if entity.entity_id == "item_frame":
+                    self.redstone.frames.pop(entity.cell, None)
+                    self.redstone.dirty.add(entity.cell)
                 entity.removed = True
         for entity in removed:
             entity_uuid = str(entity.uuid)
@@ -913,7 +926,11 @@ class World:
         entity_uuid = str(entity.uuid) if isinstance(entity, Entity) else str(entity)
         with self._entities_lock:
             removed = self.entities.pop(entity_uuid, None)
+            self.hopper_carts.discard(entity_uuid)
         if removed is not None:
+            if removed.entity_id == "item_frame":
+                self.redstone.frames.pop(removed.cell, None)
+                self.redstone.dirty.add(removed.cell)
             removed.removed = True
             for player in self.server.players:
                 if player.world is not self:
@@ -930,6 +947,15 @@ class World:
             if entity.removed or entity.world is not self:
                 continue
             started = time.perf_counter()
+            if entity.entity_id == "item_frame":
+                entity.update()
+                if entity.removed or getattr(entity, "_sent_revision", None) == entity.revision:
+                    continue
+                entity._sent_revision = entity.revision
+                for player in self.server.players:
+                    if entity.is_tracked_by(player):
+                        self.server.send_client_socket(player, entity, "EntityUpdate")
+                continue
             if (getattr(entity, "_pending_end_entry", None) is not None
                     or entity.tick_entity_portal()
                     or getattr(entity, "_pending_end_entry", None) is not None):
@@ -960,6 +986,7 @@ class World:
                 getattr(entity, "climbing", None),
                 getattr(entity, "teleport_revision", None),
                 entity.front_view,
+                entity.on_ground if entity.entity_id == "slime" else None,
             )
             send_update = (
                 not hasattr(entity, "ai")
@@ -1115,6 +1142,8 @@ class World:
         if callable(on_unload):
             on_unload()
         chunk.region_array[rela_x][y][z] = block
+        if not self.structure_build_mode:
+            self.redstone.replace((x, y, z), block)
         chunk.invalidate_packet_cache()
         explosion_changes = self._explosion_block_changes
         if explosion_changes is not None:
@@ -1334,6 +1363,8 @@ class World:
                         return {rx}
                     self.regions[rx] = saved_chunk
                     self._initialize_chunk_blocks(saved_chunk)
+                    for record in getattr(saved_chunk, "legacy_frames", ()):
+                        self._legacy_saved_entities_by_chunk.setdefault(rx, []).append(record)
                     self.mark_chunk_dirty(rx)
                     changed = self.recalculate_light_for_chunks({rx})
                     if not self.structure_build_mode:
@@ -1396,12 +1427,17 @@ class World:
         """
         from src.server.blocks.barriers import ConnectableBarrier
 
+        circuits = []
         for block in chunk.region_array.flat:
             if self.structure_build_mode and not isinstance(block, ConnectableBarrier):
                 continue
+            if getattr(block, "circuit", False):
+                circuits.append(block)
             on_load = getattr(block, "on_load", None)
             if callable(on_load):
                 on_load()
+        if not self.structure_build_mode:
+            self.redstone.loaded.put((chunk, circuits))
         # A newly loaded full wall can connect to a fence in the old chunk
         # without having its own on_load hook. Revisit both adjacent edges.
         for rx, local_x in ((chunk.x - 1, 15), (chunk.x + 1, 0)):
@@ -1438,6 +1474,8 @@ class World:
         tool_stack = tool if hasattr(tool, "get_enchantment_level") else None
         if tool_stack is not None:
             tool = tool_stack.material
+        if block.block_id == "tripwire" and getattr(tool, "name_id", None) == "shears":
+            self.redstone.disarm((x, y, z))
 
         if creative:
             drops, experience = (), 0

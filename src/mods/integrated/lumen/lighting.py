@@ -47,6 +47,8 @@ def exposed(world, x, y):
 class VoxelLighting:
     def __init__(self):
         self.key = None
+        self.geometry_key = None
+        self._sources = None
         self.shadow = self.glow = None
         self.origin = (0, 0)
         self.water = []
@@ -87,6 +89,8 @@ class VoxelLighting:
 
     def clear(self):
         self.key = None
+        self.geometry_key = None
+        self._sources = None
         self.emitter_colors.clear()
         self.shadow = self.glow = None
         self.shadow_low = self.glow_low = None
@@ -131,6 +135,40 @@ class VoxelLighting:
                     stamp.fill((0, 0, 0), ((dx + HALO_RADIUS) * ppb, (HALO_RADIUS - dy) * ppb, ppb, ppb))
         glow.blit(stamp, ((x - HALO_RADIUS) * ppb, (ny - y - HALO_RADIUS - 1) * ppb), special_flags=pygame.BLEND_RGB_ADD)
 
+    def _refresh_glow(self, render, settings, ppb, gpu):
+        # Save geometry, water, static emitters and their exact alpha mask.
+        # Switches only need a new emitter pass, including occlusion for rear lamps.
+        static, mask, lamps, foreground = self._sources
+        left, top = self.origin
+        nx, ny = foreground.shape
+        glow = self.glow_low
+        glow.fill((0, 0, 0))
+        emitters = static.copy()
+        if lamps and mask is not None:
+            mask = mask.copy()
+        for ix, iy, depth in lamps:
+            block = block_at(render.client_world, left + ix, top - ny + iy, depth)
+            if not block or not block.light_source:
+                continue
+            color = self.emission_color(render, block, settings)
+            emitters.append((ix, iy, color, depth, (block.light_source / 15) ** 1.35))
+            if gpu:
+                if mask is None:
+                    mask = pygame.Surface((nx*EMITTER_PIXELS, ny*EMITTER_PIXELS), pygame.SRCALPHA, 32)
+                sprite = block.get_texture(EMITTER_PIXELS)
+                mask.blit(sprite, (ix*EMITTER_PIXELS, (ny-iy)*EMITTER_PIXELS - sprite.get_height()),
+                          special_flags=pygame.BLEND_RGBA_MAX)
+        emitters.sort(key=lambda e: ((e[0] - nx / 2) ** 2 + (e[1] - ny / 2) ** 2, e[0], e[1]))
+        halos = {}
+        for ix, iy, color, depth, power in emitters[:48 if ppb == 8 else 24]:
+            self._stamp_light(glow, ix, iy, color, foreground if depth else None, ppb,
+                              settings["bloom"] * power, halos)
+        self.emitter_mask = (np.ascontiguousarray(pygame.surfarray.array_alpha(mask).T)
+                             if mask is not None else np.zeros((1, 1), dtype=np.uint8))
+        if not gpu:
+            bs = render.block_size
+            self.glow = pygame.transform.smoothscale(glow, (nx * bs, ny * bs))
+
     def prepare(self, render, settings, preset, *, gpu=False):
         from time import perf_counter
 
@@ -158,7 +196,12 @@ class VoxelLighting:
                sun_bin, round(getattr(render,"weather_intensity",0)*8) if overworld else 0, round(storm*8),
                preset, settings["shadows"], settings["bloom"], settings["vignette"], gpu,
                settings.get("bloom_texture_color",True),settings.get("bloom_temperature",6500),settings.get("bloom_temperature_strength",0))
-        if self.key == key:
+        revisions = getattr(world, "_emitter_versions", {})
+        emission = tuple(revisions.get(rx, 0) for rx, _ in versions)
+        if self.geometry_key == key:
+            if self.key[1] != emission and self._sources[2]:
+                self._refresh_glow(render, settings, preset[1], gpu)
+                self.key = key, emission
             return
         start = perf_counter()
         ppb = preset[1]
@@ -171,6 +214,7 @@ class VoxelLighting:
         front_plane = np.zeros((nx, ny), dtype=np.uint8)
         blocks = {}
         emitters = []
+        lamps = []
         water = []
         water_levels = {}
         water_data = np.zeros((ny, nx, 4), dtype=np.float32)
@@ -204,7 +248,9 @@ class VoxelLighting:
                         wet.set_at((ix, ny-1-iy), (255, 0, 0, 255))
                         wet_faces.append((x, y))
                 light_level = visible.light_source
-                if light_level > 0 and settings["bloom"]:
+                if name in ("redstone_torch", "redstone_lamp") and settings["bloom"]:
+                    lamps.append((ix, iy, 0 if visible is front else 1))
+                elif light_level > 0 and settings["bloom"]:
                     if gpu:
                         sprite = visible.get_texture(EMITTER_PIXELS)
                         if sprite is not None:
@@ -298,12 +344,6 @@ class VoxelLighting:
                         shade = round(255-65*shadow_amount*(1-edge/height)**2)
                         pygame.draw.line(shadow, (shade,)*3, (rect.left,rect.y+edge), (rect.right-1,rect.y+edge))
 
-        # A fixed source budget bounds dense redstone builds / lava oceans.
-        emitters.sort(key=lambda e: (e[0] - nx / 2) ** 2 + (e[1] - ny / 2) ** 2)
-        halos = {}
-        for ix, iy, color, depth, power in emitters[:48 if ppb == 8 else 24]:
-            self._stamp_light(glow, ix, iy, color, foreground if depth else None, ppb,
-                              settings["bloom"] * power, halos)
         size = (nx * bs, ny * bs)
         # Fuse grading, vignette, contact occlusion and voxel shadows into one
         # multiply atlas. This removes two full-resolution CPU passes. The
@@ -341,8 +381,6 @@ class VoxelLighting:
         field[:,:,1] = solar_visibility[:,::-1]
         field[:,:,2] = front_plane[:,::-1]
         del field
-        self.emitter_mask = (np.ascontiguousarray(pygame.surfarray.array_alpha(source_mask).T)
-                             if source_mask is not None else np.zeros((1, 1), dtype=np.uint8))
         self.shadow_low = shadow
         self.glow_low = glow
         if not gpu:
@@ -354,13 +392,16 @@ class VoxelLighting:
             self.shadow.blit(pygame.transform.smoothscale(sunlight,size),(0,0),special_flags=pygame.BLEND_RGB_MULT)
         else:
             self.shadow = None
-        self.glow = pygame.transform.smoothscale(glow, size) if not gpu else None
+        self.glow = None
         self.origin = (left, bottom + ny)
+        self._sources = emitters, source_mask, lamps, foreground
+        self._refresh_glow(render, settings, ppb, gpu)
         self.water = water
         self.water_data = water_data
         self.wet_low = wet
         self.wet_faces = wet_faces
-        self.key = key
+        self.geometry_key = key
+        self.key = key, emission
         self.rebuild_ms = (perf_counter() - start) * 1000
 
     def position(self, render):

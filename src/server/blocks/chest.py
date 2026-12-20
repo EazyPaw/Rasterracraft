@@ -123,7 +123,7 @@ class CHEST(Block):
         result = []
         for dx in (-1, 1):
             neighbor = world.get_block(self.location.add(dx, 0, 0))
-            if isinstance(neighbor, CHEST):
+            if type(neighbor) is type(self):
                 result.append(neighbor)
         return tuple(result)
 
@@ -136,7 +136,7 @@ class CHEST(Block):
             partner = self.location.world.get_block(
                 self.location.add(self.pair_offset, 0, 0)
             )
-            if not isinstance(partner, CHEST):
+            if type(partner) is not type(self):
                 return None
             if partner._pair_state_explicit:
                 return (
@@ -264,7 +264,7 @@ class CHEST(Block):
                 location.world.get_block(location.add(-1, 0, 0)),
                 location.world.get_block(location.add(1, 0, 0)),
             )
-            if isinstance(neighbor, CHEST) and neighbor.get_pair() is None
+            if type(neighbor) is type(self) and neighbor.get_pair() is None
         ]
         partner = None if force_single or not candidates else candidates[0]
         if partner is not None:
@@ -404,6 +404,7 @@ class CHEST(Block):
             ):
                 for chest in self._ordered_chests():
                     chest._viewers.discard(player)
+                    chest._update_trapped_power()
                 continue
             server.send_client_socket(player, packet, "Forward")
 
@@ -425,6 +426,10 @@ class CHEST(Block):
         player.register_inventory_container(container_id, self._menu_inventory())
         for chest in self._ordered_chests():
             chest._viewers.add(player)
+            chest._update_trapped_power()
+            network = getattr(chest.location.world, "redstone", None)
+            if network:
+                network.wake_hoppers((chest.location.x, chest.location.y, chest.location.z))
         server = getattr(self.location.world, "server", None)
         if server is not None:
             broadcast_sound = getattr(server, "broadcast_sound", None)
@@ -455,6 +460,7 @@ class CHEST(Block):
             player.unregister_inventory_container(container_id)
         for chest in chests:
             chest._viewers.discard(player)
+            chest._update_trapped_power()
         if was_viewing and not self._all_viewers() and self.location is not None:
             server = getattr(self.location.world, "server", None)
             broadcast_sound = getattr(server, "broadcast_sound", None)
@@ -485,6 +491,11 @@ class CHEST(Block):
     def on_right_click(self, player) -> bool:
         return self.open_for(player)
 
+    def _update_trapped_power(self):
+        if self.block_id == "trapped_chest":
+            self.power = min(15, len(self._viewers))
+            self.location.world.redstone.changed(self)
+
     def on_inventory_changed(self) -> None:
         if self.location is None:
             return
@@ -494,6 +505,8 @@ class CHEST(Block):
             rx = int(chest.location.x) // 16
             world.mark_chunk_dirty(rx)
             world.invalidate_chunk_packet(rx)
+            if hasattr(world, "redstone"):
+                world.redstone.changed(chest)
         chests[0].sync_viewers()
 
     def on_unload(self) -> None:

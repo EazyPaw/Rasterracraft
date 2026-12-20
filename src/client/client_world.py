@@ -54,6 +54,11 @@ class ClientWorld:
         # self.bubble_cells: dict[int, set[tuple[int, int, int]]] = {}
         self._render_revision = 0
         self._render_chunk_versions: dict[int, int] = {}
+        # Pure sprite changes have no effect on AO, weather or Lumen occupancy.
+        self._circuit_frames = {}
+        self._emitter_versions = {}
+        self._dynamic_light_chunks = set()
+        self._piston_cells = {}
         self._chunk_state_lock = threading.RLock()
         self._loading_chunks: set[int] = set()
         self._chunk_load_versions: dict[int, int] = {}
@@ -77,6 +82,9 @@ class ClientWorld:
         ] = {}
 
     def _mark_render_chunk_dirty(self, rx: int) -> None:
+        self._circuit_frames.pop(rx, None)
+        self._emitter_versions.pop(rx, None)
+        self._dynamic_light_chunks.discard(rx)
         self._render_revision += 1
         self._render_chunk_versions[rx] = self._render_revision
 
@@ -357,11 +365,17 @@ class ClientWorld:
         light_array = np.maximum(sky_array, block_array)
         with self._chunk_state_lock:
             self._light_update_epochs[rx] = self._light_update_epochs.get(rx, 0) + 1
+            same_sky = np.array_equal(self.sky_light_map.get(rx), sky_array)
+            if same_sky and np.array_equal(self.block_light_map.get(rx), block_array):
+                return
             self.light_map[rx] = light_array
             self.sky_light_map[rx] = sky_array
             self.block_light_map[rx] = block_array
             self._light_snapshots[rx] = (light_array, sky_array, block_array)
-            self._mark_render_chunk_dirty(rx)
+            if same_sky:
+                self._dynamic_light_chunks.add(rx)
+            else:
+                self._mark_render_chunk_dirty(rx)
 
     def get_light_snapshot(self, rx: int):
         snapshot = self._light_snapshots.get(rx)
@@ -474,6 +488,9 @@ class ClientWorld:
         with self._chunk_state_lock:
             self._discard_chunk_predictions(x)
             self._regions.pop(x, None)
+            for position in tuple(self._piston_cells):
+                if position[0] // 16 == x:
+                    del self._piston_cells[position]
             # self.bubble_cells.pop(x, None)
             self.light_map.pop(x, None)
             self.sky_light_map.pop(x, None)
@@ -620,7 +637,14 @@ class ClientWorld:
     ):
         self.set_blocks(((block, *decide_x_or_loc(x_loc, y, z)),))
 
-    def set_blocks(self, changes) -> None:
+    def render_block_at(self, x, y, z):
+        return self._piston_cells.get((x, y, z)) or self.get_block(x, y, z)
+
+    def _mark_sprite_dirty(self, x, y):
+        self._render_revision += 1
+        self._circuit_frames.setdefault(x // 16, {})[x, y] = self._render_revision
+
+    def set_blocks(self, changes, *, piston=None) -> None:
         """Keep the latest server state underneath any outstanding prediction."""
         dirty_chunks: set[int] = set()
         with self._chunk_state_lock:
@@ -637,11 +661,23 @@ class ClientWorld:
                 if pending is not None:
                     pending.server_block = block
                 elif (chunk := self._regions.get(rx)) is not None:
+                    old = chunk[x % 16, y, z]
                     chunk[x % 16, y, z] = block
+                    moving = self._piston_cells.pop(position, None)
+                    if (not piston and moving is None and type(old) is type(block)
+                            and getattr(block, "local_sprite", False)
+                            and old.get_light_state()[:2] == block.get_light_state()[:2]):
+                        self._mark_sprite_dirty(x, y)
+                        if old.light_source != block.light_source:
+                            self._emitter_versions[rx] = self._render_revision
+                        continue
                     # self._track_bubbles(self.bubble_cells.setdefault(rx, set()), position, block)
                     dirty_chunks.add(rx)
             for rx in dirty_chunks:
                 self._mark_render_chunk_dirty(rx)
+            if piston:
+                from src.client.render.piston import start_motion
+                start_motion(self, piston)
 
     def predict_blocks(self, changes: dict[tuple[int, int, int], Block]) -> str | None:
         if not changes:

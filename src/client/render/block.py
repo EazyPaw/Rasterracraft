@@ -205,6 +205,21 @@ class BlockRenderMixin:
         revision = getattr(getattr(self, "extensions", None), "material_revision", 0)
         return tuple((rx, versions.get(rx, 0)) for rx in range(first_rx, last_rx + 1)) + (("materials", revision),)
 
+    def _section_lighting(self, sx, sy, lighting):
+        # A compact block-light update changes neither geometry nor skylight.
+        # Include exactly the light samples used by this section and its AO rim.
+        world = self.client_world
+        dynamic = getattr(world, "_dynamic_light_chunks", None)
+        if not dynamic:
+            return lighting
+        width, height = self.BLOCK_SECTION_WIDTH, self.BLOCK_SECTION_HEIGHT
+        x0, x1 = sx * width - 1, (sx + 1) * width + 1
+        y0, y1 = max(0, sy * height - 1), (sy + 1) * height + 1
+        samples = tuple((rx, world.block_light_map[rx][max(0, x0-rx*16):x1-rx*16, y0:y1].tobytes())
+                        for rx in range(x0 // 16, (x1-1) // 16 + 1)
+                        if rx in dynamic and rx in world.block_light_map)
+        return (lighting, samples) if samples else lighting
+
     def _block_section_has_geometry(self, section_x, section_y, version_key):
         key = (section_x, section_y, version_key)
         cache = getattr(self, "block_section_geometry_cache", None)
@@ -215,7 +230,8 @@ class BlockRenderMixin:
                 cache.clear()
             x0 = section_x * self.BLOCK_SECTION_WIDTH
             y0 = section_y * self.BLOCK_SECTION_HEIGHT
-            get_block = self.client_world.get_block
+            world = self.client_world
+            get_block = world.render_block_at if getattr(world, "_piston_cells", None) else world.get_block
             cache[key] = any(
                 block is not None and block.block_id != "air"
                 for x in range(x0, x0 + self.BLOCK_SECTION_WIDTH)
@@ -405,11 +421,14 @@ class BlockRenderMixin:
             y0 = section_y * section_h
             x1 = x0 + section_w - 1
             y1 = y0 + section_h - 1
-            get_block = self.client_world.get_block
+            world = self.client_world
+            get_block = world.render_block_at if getattr(world, "_piston_cells", None) else world.get_block
             paths: dict[str, set[tuple[int, int]]] = {}
             intervals: set[int] = set()
 
             def record_animation(block):
+                if getattr(block, "local_sprite", False):
+                    paths.setdefault("@circuit", set()).add((x, y))
                 path = self._animated_texture_path(block)
                 if path is not None:
                     paths.setdefault(path, set()).add((x, y))
@@ -425,13 +444,14 @@ class BlockRenderMixin:
                     if b0 is not None and b0.has_transparent_pixels:
                         record_animation(b1)
 
-            texture_paths = tuple(sorted(paths))
+            texture_paths = tuple(sorted(path for path in paths if path != "@circuit"))
             animation_intervals = tuple(sorted(intervals))
             cache[probe_key] = (texture_paths, animation_intervals, paths)
             if len(cache) > self.MAX_BLOCK_SECTION_ANIMATION_CACHE:
                 cache.popitem(last=False)
 
-        if not texture_paths and not animation_intervals:
+        circuits = cache[probe_key][2].get("@circuit")
+        if not texture_paths and not animation_intervals and not circuits:
             return 0
 
         extensions = getattr(self,"extensions",None)
@@ -441,6 +461,10 @@ class BlockRenderMixin:
             texture_paths, animation_intervals = override
 
         frame_keys = [(interval, pygame.time.get_ticks() // interval) for interval in animation_intervals]
+        if circuits:
+            revisions = getattr(self.client_world, "_circuit_frames", {})
+            frame_keys.extend((("@circuit", x, y), revisions.get(x // 16, {}).get((x, y), 0))
+                              for x, y in circuits)
         get_animation_key = self.client.resources_manager.get_texture_animation_key
         for texture_path in texture_paths:
             frame_key = get_animation_key(texture_path)
@@ -461,6 +485,9 @@ class BlockRenderMixin:
         cells = set()
         for key, frame in current.items():
             if previous[key] == frame:
+                continue
+            if isinstance(key, tuple) and key[0] == "@circuit":
+                cells.add(key[1:])
                 continue
             if not isinstance(key, tuple) or key[0] not in {
                 "blocks.sea_lantern", "blocks.prismarine_rough", "blocks.water_still", "blocks.water_flow"
@@ -496,7 +523,7 @@ class BlockRenderMixin:
         sky_light_map = getattr(cw, "sky_light_map", {})
         block_light_map = getattr(cw, "block_light_map", {})
         get_light_snapshot = getattr(cw, "get_light_snapshot", None)
-        get_block = cw.get_block
+        get_block = cw.render_block_at if getattr(cw, "_piston_cells", None) else cw.get_block
         ao_mul = self.ao_multiple
         font = self.default_font
 
@@ -821,6 +848,12 @@ class BlockRenderMixin:
         changed_cells = None
         surface = None
         for old_key in old_keys:
+            # A blinking lamp usually alternates between two illumination maps.
+            # Keep one previous variant under the normal global memory limit.
+            if (old_key == old_keys[-1] and old_key[5] == version_key
+                    and old_key[3] != lighting_key and len(lighting_key) == 2
+                    and isinstance(lighting_key[0], tuple) and old_key[3][0] == lighting_key[0]):
+                continue
             old_surface = cache.pop(old_key)
             if not padding and old_key[3] == lighting_key and old_key[5] == version_key:
                 changed_cells = self.changed_animation_cells(
@@ -975,11 +1008,12 @@ class BlockRenderMixin:
             )
             if tick_key != 0:
                 continue
+            local_light = self._section_lighting(section_x, section_y, lighting_key)
             key = (
                 section_x,
                 section_y,
                 self.block_size,
-                lighting_key,
+                local_light,
                 tick_key,
                 version_key,
             )
@@ -991,7 +1025,7 @@ class BlockRenderMixin:
                 section_y,
                 sky_light_weight,
                 sky_color,
-                lighting_key,
+                local_light,
                 version_key,
                 tick_key,
             )
@@ -1078,12 +1112,13 @@ class BlockRenderMixin:
                 tick_key = self._get_block_section_animation_key(
                     section_x, section_y, version_key
                 )
+                local_light = self._section_lighting(section_x, section_y, lighting_key)
                 section = self._get_block_section_surface(
                     section_x,
                     section_y,
                     sky_light_weight,
                     sky_color,
-                    lighting_key,
+                    local_light,
                     version_key,
                     tick_key,
                 )
@@ -1095,7 +1130,7 @@ class BlockRenderMixin:
                 bounds_cache = getattr(self, "block_section_bounds", None)
                 bounds = bounds_cache.get(section) if bounds_cache is not None else None
                 extensions = getattr(self, "extensions", None)
-                section_key = (id(self.client_world), section_x, section_y, block_size, lighting_key, tick_key, version_key)
+                section_key = (id(self.client_world), section_x, section_y, block_size, local_light, tick_key, version_key)
                 if extensions is not None and extensions.run("block_section", self, section, (dest_x - padding, dest_y - padding), bounds, section_key):
                     continue
                 if bounds is None or bounds:
@@ -1140,6 +1175,9 @@ class BlockRenderMixin:
         绘制顺序：先 z=1（背景），后 z=0（前景）。
         """
         self._block_render_wrote_to_surface = False
+        if getattr(self.client_world, "_piston_cells", None):
+            from src.client.render.piston import advance_motion
+            advance_motion(self.client_world)
         if self._draw_block_section_cached():
             return
         self._block_render_wrote_to_surface = True
@@ -1169,7 +1207,7 @@ class BlockRenderMixin:
         sky_color = lerp_color(sky_color, NIGHT_TINT, sky_state["night"] * 0.85)
         sky_color = quantize_color(sky_color, BLOCK_TINT_COLOR_STEP)
 
-        get_block = cw.get_block
+        get_block = cw.render_block_at if getattr(cw, "_piston_cells", None) else cw.get_block
         width = self.SCREEN_WIDTH
         height = self.SCREEN_HEIGHT
         ao_mul = self.ao_multiple

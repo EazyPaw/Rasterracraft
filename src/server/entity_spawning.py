@@ -128,7 +128,7 @@ FORTRESS_MONSTER_WEIGHTS = (("blaze", 10), ("zombie_pigman", 5),
 # the old separate six-endermen-per-player spawner is intentionally gone.
 OVERWORLD_MONSTER_WEIGHTS = (("spider", 100), ("zombie", 100),
                              ("skeleton", 100), ("creeper", 100), ("enderman", 10))
-OVERWORLD_MONSTERS = frozenset(key for key, _ in OVERWORLD_MONSTER_WEIGHTS) | {"zombie_villager", "witch"}
+OVERWORLD_MONSTERS = frozenset(key for key, _ in OVERWORLD_MONSTER_WEIGHTS) | {"zombie_villager", "witch", "slime"}
 MONSTER_CAP_2D = 12
 MONSTER_SPAWN_INTERVAL = 20
 MAX_MONSTERS_PER_PASS = 2
@@ -354,10 +354,14 @@ def tick_monster_spawning(world):
                     entity_id = ("enderman" if world.id_name == "end" else
                                  random.choices([k for k, _ in OVERWORLD_MONSTER_WEIGHTS],
                                                 [w for _, w in OVERWORLD_MONSTER_WEIGHTS])[0])
+                    if (world.id_name == "overworld" and y < 40 and hasattr(world, "seed")
+                            and random.Random(f"{world.seed}:slime:{x // 16}").randrange(10) == 0
+                            and random.random() < .2):
+                        entity_id = "slime"
                     if entity_id == "zombie" and random.random() < 0.05:
                         entity_id = "zombie_villager"
                         baby_zombie_villager = random.random() < 0.05
-                if not _spawn_ground_valid(world, x, y) or not _monster_light_valid(world, x, y):
+                if not _spawn_ground_valid(world, x, y) or (entity_id != "slime" and not _monster_light_valid(world, x, y)):
                     continue
                 entity = create_entity(entity_id, x + 0.5, y, world, 0)
                 if baby_zombie_villager:

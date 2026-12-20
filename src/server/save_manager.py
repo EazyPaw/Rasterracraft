@@ -544,6 +544,7 @@ def load_chunk(save_id: str, world_id: str, rx: int, world):
     block_palette = data.get("block_palette", ["air"])
     block_indices = data.get("block_indices", [])
     expected_blocks = 16 * height * depth
+    legacy_frames = []
     if len(block_indices) != expected_blocks:
         raise ValueError(f"Invalid chunk block data length for {world_id}:{rx}")
 
@@ -552,9 +553,15 @@ def load_chunk(save_id: str, world_id: str, rx: int, world):
         world_x = rx * 16 + x
         for y in range(height):
             for z in range(depth):
-                region[x, y, z] = _make_block(
-                    block_palette[block_indices[i]], world, world_x, y, z
-                )
+                payload = block_palette[block_indices[i]]
+                if (payload.get("id") if isinstance(payload, dict) else payload) == "item_frame":
+                    data = payload.get("nbt", {}) if isinstance(payload, dict) else {}
+                    legacy_frames.append(dict(id="item_frame", x=world_x+.125, y=y+.125, z=z,
+                                              data=dict(mount=data.get("mount", 3),
+                                                        rotation=max(0, data.get("analog", 0)-1),
+                                                        contents=data.get("contents", {}))))
+                    payload = "air"
+                region[x, y, z] = _make_block(payload, world, world_x, y, z)
                 i += 1
 
     biome_palette = data.get("biome_palette", ["void"])
@@ -573,4 +580,6 @@ def load_chunk(save_id: str, world_id: str, rx: int, world):
             for y in range(height):
                 biome_array[x, y] = world.generator.get_original_biome(world_x, y)
 
-    return Chunk(rx, region, biome_array)
+    chunk = Chunk(rx, region, biome_array)
+    chunk.legacy_frames = legacy_frames
+    return chunk

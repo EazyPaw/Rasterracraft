@@ -368,6 +368,8 @@ class ClientEntity:
                 self.z,
             )
             self.block = block
+        if self.entity_id == "item_frame":
+            self.frame_rotation = int(packet.get("frame_rotation", getattr(self, "frame_rotation", 0)))
         item_data = packet.get("item_data")
         if item_data:
             self.item = ItemStack(
@@ -462,7 +464,7 @@ class ClientEntity:
             self.skeleton = NetherSkeleton(self)
         elif render_id == "skeleton":
             self.skeleton = RegularSkeleton(self)
-        elif render_id in {"ghast", "blaze", "magma_cube", "fireball", "small_fireball"}:
+        elif render_id in {"ghast", "blaze", "magma_cube", "slime", "fireball", "small_fireball"}:
             self.skeleton = NetherMobSkeleton(self)
         elif render_id == "chicken":
             self.skeleton = ChickenSkeleton(self)

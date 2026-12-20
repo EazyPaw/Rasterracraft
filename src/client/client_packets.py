@@ -333,11 +333,15 @@ def _handle_block_update(packet: dict, client: "Client") -> None:
         for block, location in debris_blocks:
             client.particle_manager.spawn_block_break(block, location, count=2)
         set_blocks = getattr(world, "set_blocks", None)
-        if callable(set_blocks):
+        if callable(set_blocks) and packet.get("piston"):
+            set_blocks(changes, piston=packet["piston"])
+        elif callable(set_blocks):
             set_blocks(changes)
         else:
             for block, x, y, z in changes:
                 world.set_block(block, x, y, z)
+        if not explosion:
+            return
         client.particle_manager.handle_packet(
             {
                 "__class__": "Particle",

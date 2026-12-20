@@ -186,13 +186,17 @@ class TORCH(ParticleEmitterBlock):
     particle_count = 1
 
     def get_selection_box(self) -> BlockCollisionBox:
+        return self.selection_for(self.facing)
+
+    @classmethod
+    def selection_for(cls, facing):
         bounds = {
-            self.FACING_UP: (0.35, 0, 0.65, 0.6),
-            self.FACING_BACK: (0.35, 0.2, 0.65, 0.8),
-            self.FACING_LEFT: (0.7, 0.2, 1, 0.8),
-            self.FACING_RIGHT: (0, 0.2, 0.3, 0.8),
+            cls.FACING_UP: (0.35, 0, 0.65, 0.6),
+            cls.FACING_BACK: (0.35, 0.2, 0.65, 0.8),
+            cls.FACING_LEFT: (0.7, 0.2, 1, 0.8),
+            cls.FACING_RIGHT: (0, 0.2, 0.3, 0.8),
         }
-        return BlockCollisionBox.from_box(*bounds[self.facing])
+        return BlockCollisionBox.from_box(*bounds[facing])
 
     def __init__(self, facing="up", nbt=None, *, direction=None):
         # 允许 TORCH(nbt_dict) 保持 Block 的旧式构造习惯；direction 是
@@ -324,15 +328,15 @@ class TORCH(ParticleEmitterBlock):
     @classmethod
     @client_method
     def _get_oriented_texture(cls, texture, size, facing, client=None):
-        m = client.render.block_size // 16
         size = max(1, int(round(size)))
-        scaled = pygame.transform.scale(texture, (size, size)).convert_alpha()
+        m = size / 16
+        scaled = pygame.transform.scale(texture, (size, size))
         if facing == cls.FACING_UP:
             return scaled
 
         if facing == cls.FACING_BACK:
             height = max(1, int(round(size * cls._NON_UP_HEIGHT_RATIO)))
-            b = pygame.transform.scale(scaled, (size, height)).convert_alpha()
+            b = pygame.transform.scale(scaled, (size, height))
             result = pygame.Surface(b.get_size(), pygame.SRCALPHA)
             result.blit(b, (0, -3 * m))
             return result
@@ -345,8 +349,8 @@ class TORCH(ParticleEmitterBlock):
         # FACING_LEFT:  支撑方块在右侧，向右平移。正值越大越靠右。
         # FACING_RIGHT: 支撑方块在左侧，向左平移。负值越大越靠左。
         shift_x = 3 * m if facing == cls.FACING_LEFT else -7.7 * m
-        result = pygame.Surface(rotated.get_size(), pygame.SRCALPHA)
-        result.blit(rotated, (shift_x, 0))
+        result = pygame.Surface((size, size), pygame.SRCALPHA)
+        result.blit(rotated, (shift_x, size - rotated.get_height()))
         return result
 
     @client_method
@@ -359,6 +363,10 @@ class TORCH(ParticleEmitterBlock):
             cls.has_transparent_pixels = (
                 client.resources_manager.has_transparent_pixels(texture)
             )
+        return cls.oriented_texture(texture, size, self.facing)
+
+    @classmethod
+    def oriented_texture(cls, texture, size, facing):
         size = max(1, int(round(size)))
         cache = cls.__dict__.get("_oriented_texture_cache")
         if cache is None:
@@ -366,10 +374,10 @@ class TORCH(ParticleEmitterBlock):
             cls._oriented_texture_cache = cache
         # Surface 对象本身作为键可同时兼容静态纹理缓存和动画纹理换帧，
         # 不依赖 id 复用行为。
-        key = (texture, size, self.facing)
+        key = (texture, size, facing)
         oriented = cache.get(key)
         if oriented is None:
-            oriented = cls._get_oriented_texture(texture, size, self.facing)
+            oriented = cls._get_oriented_texture(texture, size, facing)
             cache[key] = oriented
             if len(cache) > 32:
                 cache.pop(next(iter(cache)))

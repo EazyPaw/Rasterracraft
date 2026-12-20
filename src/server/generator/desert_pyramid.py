@@ -24,11 +24,12 @@ RADIUS, DEPTH, TOP = 15, 14, 15
 def pyramid_template():
     # Coordinates are relative to the blue floor tile. Each column is
     # reflected about the shaft, including the rear wall behind the arcade.
-    void, air, stone, trim, glyph, orange, blue, slab, chest, tnt, torch = range(11)
+    void, air, stone, trim, glyph, orange, blue, slab, chest, tnt, torch, plate = range(12)
     palette = [{"id": name} for name in (
         "structure_void", "air", "sandstone", "smooth_sandstone",
         "chiseled_sandstone", "orange_stained_hardened_clay",
         "blue_stained_hardened_clay", "sandstone_slab", "chest", "tnt", "torch",
+        "stone_pressure_plate",
     )]
     width, height = 2 * RADIUS + 1, DEPTH + TOP + 1
     blocks = [void] * (width * height * 2)
@@ -88,6 +89,8 @@ def pyramid_template():
             put(-8, air if d < 2 else trim, stone)
             if d in (2, 4):
                 put(-11, chest, stone)
+            elif d == 0:
+                put(-11, plate, stone)
             if d == 5:
                 put(-11, torch, trim)
     return {"size": [width, height, 2], "palette": palette, "blocks": blocks}

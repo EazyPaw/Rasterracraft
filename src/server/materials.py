@@ -148,8 +148,42 @@ class BLAZE_POWDER(Material):
     _texture_path = "items.blaze_powder"
 
 
+class SpriteBlockItem(BlockItem):
+    """Block item whose inventory icon is a dedicated item sprite."""
+
+    texture_size = 1.0
+    texture_shadow = False
+
+    @classmethod
+    @client_method
+    def get_texture(cls, size, client):
+        original = client.resources_manager.get_texture_img(cls._texture_path)
+        if original is None:
+            return None
+        key = (round(float(size), 4), original)
+        cache = cls.__dict__.get("_scaled_texture_cache")
+        if cache is None:
+            cache = {}
+            cls._scaled_texture_cache = cache
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        texture = pygame.transform.scale(
+            original,
+            (
+                max(1, int(round(original.get_width() * size))),
+                max(1, int(round(original.get_height() * size))),
+            ),
+        )
+        cache[key] = texture
+        if len(cache) > 64:
+            cache.pop(next(iter(cache)))
+        return texture
+
+
 @register_material
-class REDSTONE(Material):
+class REDSTONE(SpriteBlockItem):
+    target_block_id = "redstone_wire"
     name_id = "redstone"
     name = "item.redstone.name"
     _texture_path = "items.redstone_dust"
@@ -323,7 +357,8 @@ class MAGMA_CREAM(Material):
 
 
 @register_material
-class STRING(Material):
+class STRING(SpriteBlockItem):
+    target_block_id = "tripwire"
     name_id = "string"
     name = "item.string.name"
     _texture_path = "items.string"
@@ -341,6 +376,30 @@ class BONE(Material):
     name_id = "bone"
     name = "item.bone.name"
     _texture_path = "items.bone"
+
+
+@register_material
+class BONE_MEAL(Material):
+    name_id = "bone_meal"
+    name = "item.dyePowder.white.name"
+    _texture_path = "items.dye_powder_white"
+
+    @staticmethod
+    def fertilize(target):
+        import random
+        from src.server.blocks.farming import Crop
+        if not isinstance(target, Crop) or target.block_id == "nether_wart" or target.is_mature:
+            return False
+        target.age = min(target.max_age, target.age + random.randint(2, 5))
+        target.notify_state_changed()
+        return True
+
+    def right_click(self, stack, holder, *, target=None, context=None):
+        if not self.fertilize(target):
+            return False
+        if holder.gamemode.name_id != "creative":
+            stack.reduce_amount(1)
+        return True
 
 
 @register_material
@@ -500,39 +559,6 @@ class CHEST(BlockItem):
         # world chest that happens to occupy the player's current coordinates.
         block = cls.create_block()
         return block.get_texture(max(1, int(round(16 * size))), client=client)
-
-
-class SpriteBlockItem(BlockItem):
-    """Block item whose inventory icon is a dedicated item sprite."""
-
-    texture_size = 1.0
-    texture_shadow = False
-
-    @classmethod
-    @client_method
-    def get_texture(cls, size, client):
-        original = client.resources_manager.get_texture_img(cls._texture_path)
-        if original is None:
-            return None
-        key = (round(float(size), 4), original)
-        cache = cls.__dict__.get("_scaled_texture_cache")
-        if cache is None:
-            cache = {}
-            cls._scaled_texture_cache = cache
-        cached = cache.get(key)
-        if cached is not None:
-            return cached
-        texture = pygame.transform.scale(
-            original,
-            (
-                max(1, int(round(original.get_width() * size))),
-                max(1, int(round(original.get_height() * size))),
-            ),
-        )
-        cache[key] = texture
-        if len(cache) > 64:
-            cache.pop(next(iter(cache)))
-        return texture
 
 
 @register_material
@@ -1805,6 +1831,47 @@ class BUCKET(Material):
     _texture_path = "items.bucket_empty"
     max_stack_size = 16
 
+    def right_click(self, stack, holder, *, target=None, context=None):
+        from src.server.targeting import pick_source_water
+        from src.server.blocks import AIR as AirBlock
+        from src.server.item_class import ItemStack
+        fluid = pick_source_water(holder, context, include_lava=True)
+        if not fluid:
+            return False
+        holder.world.set_block(AirBlock(), fluid.location)
+        if holder.gamemode.name_id != "creative":
+            holder.use_with_remainder(stack, ItemStack(get_material_by_id(fluid.block_id + "_bucket")))
+        return True
+
+
+@register_material
+class WATER_BUCKET(Material):
+    name_id = "water_bucket"
+    name = "item.bucketWater.name"
+    _texture_path = "items.bucket_water"
+    max_stack_size = 1
+
+    def right_click(self, stack, holder, *, target=None, context=None):
+        from src.server.blocks import get_block_by_id
+        from src.server.item_class import ItemStack
+        if target is None:
+            return False
+        fluid = get_block_by_id(self.name_id.removesuffix("_bucket"))
+        loc = fluid.resolve_placement_location(target, player=holder, context=context)
+        if (not loc or loc.world is not holder.world or not holder.can_reach_block(loc.x, loc.y, loc.z)
+                or not holder.world.is_position_loaded(loc.x, loc.y, loc.z) or not fluid.place_at(loc)):
+            return False
+        if holder.gamemode.name_id != "creative":
+            holder.use_with_remainder(stack, ItemStack(BUCKET()))
+        return True
+
+
+@register_material
+class LAVA_BUCKET(WATER_BUCKET):
+    name_id = "lava_bucket"
+    name = "item.bucketLava.name"
+    _texture_path = "items.bucket_lava"
+
 
 @register_material
 class MILK_BUCKET(Food):
@@ -2995,6 +3062,116 @@ class PAPER(Material):
     _texture_path = "items.paper"
 
 
+@register_material
+class SLIME_BALL(Material):
+    name_id = "slime_ball"
+    name = "item.slimeball.name"
+    _texture_path = "items.slimeball"
+
+
+class CartItem(Material):
+    max_stack_size = 1
+
+    def right_click(self, stack, holder, *, target=None, context=None):
+        if target is None or not target.block_id.endswith("rail"):
+            return False
+        from src.server.entity_registry import create_entity
+        loc = target.location
+        if loc.world is not holder.world or not holder.can_reach_block(loc.x, loc.y, loc.z):
+            return False
+        cart = create_entity(self.name_id, loc.x+.01, loc.y+.0625, loc.world, loc.z)
+        loc.world.spawn_entity(cart)
+        if holder.gamemode.name_id != "creative":
+            stack.reduce_amount(1)
+        return True
+
+
+for _variant in ("normal", "chest", "hopper", "tnt", "furnace"):
+    _key = "minecart" if _variant == "normal" else _variant + "_minecart"
+    _suffix = "" if _variant == "normal" else _variant.title()
+    globals()[_key.upper()] = register_material(type(_key.upper(), (CartItem,), dict(
+        name_id=_key, name=f"item.minecart{_suffix}.name", _texture_path=f"items.minecart_{_variant}")))
+
+
+def _circuit_item(key, label, sprite=None):
+    attrs = dict(name_id=key, target_block_id=key, name=label, __module__=__name__)
+    if sprite:
+        attrs["_texture_path"] = "items." + sprite
+    cls = type(key.upper(), (SpriteBlockItem if sprite else BlockItem,), attrs)
+    globals()[cls.__name__] = register_material(cls)
+
+
+for _key, _label in {
+    "redstone_block": "blockRedstone", "redstone_torch": "notGate",
+    "redstone_lamp": "redstoneLight", "lever": "lever", "stone_button": "button",
+    "stone_pressure_plate": "pressurePlateStone",
+    "light_weighted_pressure_plate": "weightedPlate_light",
+    "heavy_weighted_pressure_plate": "weightedPlate_heavy",
+    "daylight_detector": "daylightDetector", "tripwire_hook": "tripWireSource",
+    "trapped_chest": "chestTrap", "note_block": "musicBlock",
+    "dispenser": "dispenser", "dropper": "dropper", "piston": "pistonBase",
+    "sticky_piston": "pistonStickyBase", "slime_block": "slime",
+    "iron_trapdoor": "ironTrapdoor", "oak_trapdoor": "trapdoor",
+    "rail": "rail", "powered_rail": "goldenRail", "detector_rail": "detectorRail",
+    "activator_rail": "activatorRail",
+}.items():
+    _circuit_item(_key, f"tile.{_label}.name")
+for _wood in ("oak", "spruce", "birch", "jungle", "acacia", "dark_oak"):
+    _gate = _wood.replace("dark_oak", "darkOak") + "FenceGate"
+    _circuit_item(_wood + "_fence_gate", "tile.fenceGate.name" if _wood == "oak" else f"tile.{_gate}.name")
+    _circuit_item(_wood + "_button", "tile.button.name")
+    _circuit_item(_wood + "_pressure_plate", "tile.pressurePlateWood.name")
+_circuit_item("repeater", "item.diode.name", "repeater")
+_circuit_item("comparator", "item.comparator.name", "comparator")
+_circuit_item("iron_door", "item.doorIron.name", "door_iron")
+_circuit_item("hopper", "tile.hopper.name", "hopper")
+_circuit_item("cake", "item.cake.name", "cake")
+CAKE.max_stack_size = 1
+
+
+@register_material
+class ITEM_FRAME(Material):
+    name_id = "item_frame"
+    name = "item.frame.name"
+    _texture_path = "items.item_frame"
+
+    def right_click(self, stack, holder, *, target=None, context=None):
+        from src.server.blocks.redstone import OFFSETS, FACES, OPPOSITE
+        from src.server.blocks.support import SupportedBlock
+        from src.server.entities.item_frame import ItemFrame
+
+        if target is None or not SupportedBlock.is_full_block(target):
+            return False
+        loc = target.location
+        world = loc.world
+        if world is not holder.world or not holder.can_reach_block(loc.x, loc.y, loc.z):
+            return False
+        face = 5 if loc.z == 1 else FACES.get(getattr(context, "hit_face", None))
+        if face is None:
+            return False
+        pos = loc.add(*OFFSETS[face])
+        cell = pos.x, pos.y, pos.z
+        if (not world.is_position_loaded(*cell) or cell in world.redstone.frames
+                or not world.get_block(*cell).replaceable):
+            return False
+        frame = ItemFrame(pos.x+.125, pos.y+.125, world, pos.z, mount=OPPOSITE[face])
+        world.spawn_entity(frame)
+        frame.effect("step.wood", 1.1)
+        if holder.gamemode.name_id != "creative":
+            stack.reduce_amount(1)
+        return True
+
+
+_circuit_item("cauldron", "item.cauldron.name", "cauldron")
+_circuit_item("jukebox", "tile.jukebox.name")
+DISCS = ("13", "cat", "blocks", "chirp", "far", "mall", "mellohi", "stal", "strad", "ward", "11", "wait")
+for _strength, _disc in enumerate(DISCS, 1):
+    _key = "music_disc_" + _disc
+    globals()[_key.upper()] = register_material(type(_key.upper(), (Material,), dict(
+        name_id=_key, max_stack_size=1, disc_signal=_strength, name=f"item.record.{_disc}.desc",
+        _texture_path=f"items.record_{_disc}")))
+
+
 def get_block_item(block):
     """Return only an explicitly registered item form for ``block``."""
     block_id = str(getattr(block, "block_id", "air") or "air")
@@ -3002,6 +3179,8 @@ def get_block_item(block):
         namespace, block_id = block_id.split(":", 1)
     else:
         namespace = "minecraft"
+    if namespace == "minecraft":
+        block_id = {"redstone_wire": "redstone", "tripwire": "string"}.get(block_id, block_id)
     material_type = _material_registry.get(namespace, {}).get(block_id)
     if material_type is None or not issubclass(material_type, BlockItem):
         return AIR()

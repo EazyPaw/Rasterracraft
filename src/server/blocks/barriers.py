@@ -52,7 +52,7 @@ class ConnectableBarrier(Block):
         # In the 2.5-D projection fences and walls share the same horizontal
         # connection plane, so both families deliberately connect to each
         # other in addition to full sturdy blocks.
-        return isinstance(block, ConnectableBarrier) or self._is_full_connection_block(
+        return isinstance(block, ConnectableBarrier) or str(block.block_id).endswith("_fence_gate") or self._is_full_connection_block(
             block
         )
 

@@ -312,7 +312,9 @@ def _process_right_click(packet: dict, player: Player) -> None:
                 item_used_on_block = not held.is_empty() and bool(
                     target.accepts_item_use(held.material)
                 )
-                handled = bool(target.on_right_click(player))
+                from src.server.material_class import BlockItem
+                placing = getattr(player, "sneaking", False) and isinstance(held.material, BlockItem)
+                handled = not placing and bool(target.on_right_click(player))
                 if not handled and not held.is_empty():
                     handled = bool(target.on_use(player, held.material))
                     item_used_on_block = handled
@@ -517,7 +519,18 @@ def _simulate_player_input(packet: dict, player: Player) -> None:
     previous_x, previous_y = player.x, player.y
     was_on_ground = bool(player.on_ground)
     player.apply_movement_input(controls)
-    player.move_update()
+    cart = getattr(player, "_cart", None)
+    if cart and (cart.removed or player.sneaking or cart.world is not player.world
+                 or mode == "spectator" or abs(cart.x-player.x) > 2 or abs(cart.y-player.y) > 2):
+        cart.eject()
+        cart = None
+    if cart:
+        if abs(cart.motion.x) < .1:
+            cart.motion.x += axis * .04
+        player.motion.x, player.motion.y = cart.motion.x, 0
+        player.x, player.y = cart.x + (.98-player.width)/2, cart.y+.35
+    else:
+        player.move_update()
     destination_rx = int(player.x // 16)
     if (not player.world.is_chunk_loaded(destination_rx)
             or destination_rx not in player.client_loaded_regions):

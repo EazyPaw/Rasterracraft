@@ -452,6 +452,9 @@ def place_structure(world, name: str, origin: tuple[int, int, int]) -> dict[str,
     # refresh geometry only; spawners, fluids and crop physics remain inactive.
     if not world.structure_build_mode:
         for block in loaded_blocks:
+            if hasattr(world, "redstone"):
+                loc = block.location
+                world.redstone.replace((loc.x, loc.y, loc.z), block)
             load = getattr(block, "on_load", None)
             if callable(load):
                 load()

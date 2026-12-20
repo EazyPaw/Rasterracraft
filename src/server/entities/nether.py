@@ -318,7 +318,7 @@ class MagmaCube(Entity):
     def die(self):
         if not self._death_handled and self.cube_size > 1:
             for index in range(random.randint(2, 4)):
-                self.world.spawn_entity(MagmaCube(self.x + (index % 2) * self.width / 2,
+                self.world.spawn_entity(type(self)(self.x + (index % 2) * self.width / 2,
                     self.y + 0.1, self.world, self.z, size=self.cube_size // 2))
         super().die()
 
@@ -329,6 +329,48 @@ class MagmaCube(Entity):
         health = self.health
         self.set_size(data.get("size", 1))
         self.health = min(health, self.max_health)
+
+
+@register_entity
+class Slime(MagmaCube):
+    entity_id = "slime"
+    translation_key = "entity.Slime.name"
+    fire_immune = False
+
+    def get_sound(self, event):
+        if event in ("hurt", "death", "jump", "land"):
+            return "mob.slime.small" if self.cube_size == 1 else "mob.slime.big"
+        if event == "attack":
+            return "mob.slime.attack"
+        return super().get_sound(event)
+
+    def _slime_sound(self, event, pitch):
+        if self.silent:
+            return
+        self.world.server.broadcast_sound(self.get_sound(event), self.x, self.y, self.z,
+                                          world=self.world, volume=1. if event == "attack" else .4*self.cube_size,
+                                          pitch=pitch * (1 + .2 * (random.random() - random.random())))
+
+    def update(self):
+        grounded = self.on_ground
+        super().update()
+        if self.health > 0 and self.on_ground != grounded:
+            if self.on_ground and self.cube_size > 2:
+                self._slime_sound("land", 1.25)
+            elif not self.on_ground and self.motion.y > 0:
+                self._slime_sound("jump", .8)
+
+    def try_attack(self, target):
+        hit = super().try_attack(target)
+        if hit:
+            self._slime_sound("attack", 1.)
+        return hit
+
+    def set_size(self, size):
+        super().set_size(size)
+        self.set_attribute_base_value("armor", 0)
+        self.attack_damage = self.cube_size if self.cube_size > 1 else 0
+        self.drops = loot(("slime_ball", random.randint(0, 2))) if self.cube_size == 1 else []
 
 
 @register_entity

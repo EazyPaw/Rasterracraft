@@ -104,6 +104,8 @@ class PairedBlock(Block):
 
 class DoorBlock(PairedBlock):
     """Two-cell wooden door adapted from Minecraft's DoorBlock state model."""
+    circuit = True
+    powered = False
 
     solid = False
     collision_box = FULL_BLOCK

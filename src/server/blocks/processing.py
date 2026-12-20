@@ -115,6 +115,8 @@ class TickingContainerBlock(Block):
         world = self.location.world
         world.mark_chunk_dirty(int(self.location.x) // 16)
         world.invalidate_chunk_packet(int(self.location.x) // 16)
+        if hasattr(world, "redstone"):
+            world.redstone.changed(self)
 
 
 class BrewingInventory(Inventory):
@@ -205,6 +207,8 @@ class BREWING_STAND(TickingContainerBlock):
         if bottles != self._last_bottles:
             self._last_bottles = bottles
             self.notify_state_changed()
+            if self.location and hasattr(self.location.world, "redstone"):
+                self.location.world.redstone.changed(self)
         else:
             self._mark_contents_dirty()
         self.sync_viewers()

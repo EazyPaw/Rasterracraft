@@ -120,6 +120,8 @@ def payload_to_stack(payload) -> ItemStack:
 def close_open_inventory_containers(player, *, except_owner=None):
     for container in tuple(player.open_inventory_containers.values()):
         owner = getattr(container, "owner_block", getattr(container, "furnace", None))
+        if owner is None:
+            owner = getattr(container, "owner_entity", None)
         if owner is not None:
             if owner is not except_owner:
                 owner.close_for(player)

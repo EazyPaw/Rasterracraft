@@ -35,6 +35,7 @@ def _difficulty_id(world) -> int:
 
 @register_block
 class TNT(Block):
+    circuit = True
     block_id = "tnt"
     name = "tile.tnt.name"
     _texture_path = "blocks.tnt_side"
