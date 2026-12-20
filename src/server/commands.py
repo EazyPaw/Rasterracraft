@@ -391,6 +391,12 @@ class CommandExecutor:
             #         raise ValueError("Could not locate an ocean monument in this world")
             #     x, y = location
             #     return f"The nearest monument is at ({x}, {y}), {abs(x - origin_x)} blocks away"
+            if structure_id in {"desert_pyramid", "desert_temple"}:
+                location = world.desert_pyramids.locate(origin_x, max_radius)
+                if location is None:
+                    raise ValueError("Could not locate a desert pyramid in this world")
+                x, y = location
+                return f"The nearest desert pyramid is at ({x}, {y}), {abs(x - origin_x)} blocks away"
             if structure_id in {"stronghold", "end_stronghold"}:
                 location = world.stronghold_generator.locate(origin_x, max_radius)
                 if location is None:

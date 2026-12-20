@@ -470,6 +470,34 @@ class HARDENED_CLAY(Block):
 
 
 @register_block
+class CHISELED_SANDSTONE(SANDSTONE):
+    block_id = "chiseled_sandstone"
+    name = "tile.sandStone.chiseled.name"
+    _texture_path = "blocks.sandstone_carved"
+
+
+@register_block
+class SMOOTH_SANDSTONE(SANDSTONE):
+    block_id = "smooth_sandstone"
+    name = "tile.sandStone.smooth.name"
+    _texture_path = "blocks.sandstone_smooth"
+
+
+@register_block
+class ORANGE_STAINED_HARDENED_CLAY(HARDENED_CLAY):
+    block_id = "orange_stained_hardened_clay"
+    name = "tile.clayHardenedStained.orange.name"
+    _texture_path = "blocks.hardened_clay_stained_orange"
+
+
+@register_block
+class BLUE_STAINED_HARDENED_CLAY(HARDENED_CLAY):
+    block_id = "blue_stained_hardened_clay"
+    name = "tile.clayHardenedStained.blue.name"
+    _texture_path = "blocks.hardened_clay_stained_blue"
+
+
+@register_block
 class SNOW_BLOCK(Block):
     requires_correct_tool = True
     silk_harvest = True

@@ -249,6 +249,10 @@ class World:
             from src.server.generator.nether import NetherFortressGenerator
             self.structure_generator = NetherFortressGenerator(
                 self.generator, attribute.MAX_BUILD_HEIGHT, enabled=self.generate_structures)
+        from src.server.generator.desert_pyramid import DesertPyramids
+        self.desert_pyramids = DesertPyramids(
+            self.generator, self.structure_generator, attribute.MAX_BUILD_HEIGHT,
+            enabled=self.generate_structures and id_name == "overworld")
         self.disable_mob_generation = self.structure_build_mode
         from src.server.generator.stronghold import StrongholdGenerator
         self.stronghold_generator = StrongholdGenerator(
@@ -1353,6 +1357,7 @@ class World:
                     chunk[x][y][z] = block
                     block.location = Location(self, d_x, y, z)
         self.structure_generator.apply_chunk(self, rx, chunk)
+        self.desert_pyramids.apply_chunk(self, rx, chunk)
         self.stronghold_generator.apply_chunk(self, rx, chunk)
         elder_positions = self.monuments.apply_chunk(self, rx, chunk)
         new_chunk = Chunk(rx, chunk, biome_array)

@@ -770,6 +770,34 @@ class SANDSTONE(BlockItem):
 
 
 @register_material
+class CHISELED_SANDSTONE(BlockItem):
+    name_id = "chiseled_sandstone"
+    name = "tile.sandStone.chiseled.name"
+    target_block_id = "chiseled_sandstone"
+
+
+@register_material
+class SMOOTH_SANDSTONE(BlockItem):
+    name_id = "smooth_sandstone"
+    name = "tile.sandStone.smooth.name"
+    target_block_id = "smooth_sandstone"
+
+
+@register_material
+class ORANGE_STAINED_HARDENED_CLAY(BlockItem):
+    name_id = "orange_stained_hardened_clay"
+    name = "tile.clayHardenedStained.orange.name"
+    target_block_id = "orange_stained_hardened_clay"
+
+
+@register_material
+class BLUE_STAINED_HARDENED_CLAY(BlockItem):
+    name_id = "blue_stained_hardened_clay"
+    name = "tile.clayHardenedStained.blue.name"
+    target_block_id = "blue_stained_hardened_clay"
+
+
+@register_material
 class RED_SANDSTONE(BlockItem):
     name_id = "red_sandstone"
     name = "tile.redSandStone.name"
