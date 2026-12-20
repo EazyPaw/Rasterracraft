@@ -10,6 +10,7 @@
 import logging
 from abc import ABC
 from dataclasses import dataclass
+from functools import cached_property
 
 from src.server.utils import client_method, hex_to_rgb
 
@@ -112,8 +113,6 @@ class Biome(ABC):
     name = "null"
     temperature = 0.5
     downfall = 0.5
-    grass_color = (0, 0, 0)
-    foliage_color = (0, 0, 0)
     sky_color = hex_to_rgb("#78a7ff")
     fog_color = hex_to_rgb("#c0d8ff")
     surface = "grass_block"
@@ -137,28 +136,23 @@ class Biome(ABC):
     double_plant_options = DEFAULT_DOUBLE_PLANT_OPTIONS
     flower_options = DEFAULT_FLOWERS
 
-    def __init__(self):
-        cls = type(self)
-        if getattr(cls, "grass_color", Biome.grass_color) != Biome.grass_color:
-            self.grass_color = cls.grass_color
-        else:
-            try:
-                self.grass_color = self._get_color_from_colormap("colormap.grass")
-            except RuntimeError:
-                self.grass_color = _default_grass_color(self.temperature, self.downfall)
-        if getattr(cls, "foliage_color", Biome.foliage_color) != Biome.foliage_color:
-            self.foliage_color = cls.foliage_color
-        else:
-            try:
-                self.foliage_color = self._get_color_from_colormap("colormap.foliage")
-            except RuntimeError:
-                self.foliage_color = _default_foliage_color(
-                    self.temperature, self.downfall
-                )
+    @cached_property
+    def grass_color(self) -> tuple[int, int, int]:
+        try:
+            return self._get_color_from_colormap("colormap.grass")
+        except RuntimeError:
+            return _default_grass_color(self.temperature, self.downfall)
+
+    @cached_property
+    def foliage_color(self) -> tuple[int, int, int]:
+        try:
+            return self._get_color_from_colormap("colormap.foliage")
+        except RuntimeError:
+            return _default_foliage_color(self.temperature, self.downfall)
 
     @client_method
     def _get_color_from_colormap(
-        self, colormap_name: str, client=None
+        self, colormap_name: str, client
     ) -> tuple[int, int, int]:
         colormap_surface = client.resources_manager.get_texture_img(colormap_name)
         if colormap_surface is None:

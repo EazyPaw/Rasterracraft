@@ -43,6 +43,7 @@ from src.server.server_packets import encode_packet, decode_packet
 from src.server.text import Text
 from src.server.utils import recv_exact, set_client, set_server
 from src.server.world_class import Weather, World, WorldAttribute
+from src.server.debug_stick import tick_inspection
 from src.protocol import SERVERBOUND, decode_payload
 from src.mods.network import ModMismatch
 
@@ -57,7 +58,8 @@ class Server:
     mod_host: Host
 
     def __init__(self, integrated: bool = False, client: Client | None = None,
-                 save_id: str | None = None, mod_manager: ModManager | None = None) -> None:
+                 save_id: str | None = None, mod_manager: ModManager | None = None,
+                 *, debug_stick_enabled: bool = False) -> None:
         self.running = True
         self.main_world_id = "overworld"
         self.worlds: dict[str, World] = {}
@@ -80,6 +82,9 @@ class Server:
         self.players: list[Player] = []
         self.max_players = 20
         self.integrated = integrated
+        self.debug_stick_enabled = debug_stick_enabled or bool(
+            integrated and getattr(client, "under_dev", False)
+        )
         self.save_id = save_id
         self.level_data: dict[str, Any] | None = None
         self._save_lock = threading.RLock()
@@ -121,8 +126,11 @@ class Server:
         if self.integrated:
             logging.info("Integrated server, input is disabled.")
             return
-        while True:
-            inp = input()
+        while self.running:
+            try:
+                inp = input()
+            except EOFError:
+                return
             if inp == "":
                 continue
             if inp[0] == "/":
@@ -668,6 +676,8 @@ class Server:
         if self.server_ticks % self.chunk_unload_interval_ticks == 0:
             self.unload_far_chunks()
         finish_section("unload")
+        for player in tuple(self.players):
+            tick_inspection(player, refresh=self.server_ticks % 10 == 0)
         if self.save_id and self.server_ticks % self.autosave_interval_ticks == 0:
             self.save_all()
         finish_section("autosave")

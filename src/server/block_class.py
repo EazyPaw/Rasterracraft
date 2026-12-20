@@ -108,6 +108,7 @@ class Block(ABC):
     silk_harvest = False
     shears_harvest = False
     drops: tuple[BlockDrop, ...] | None = None
+    debug_nbt_defaults: tuple[str, ...] = ()
     # 世界方块单位中的纯渲染偏移；正 x 向右、正 y 向上。碰撞和逻辑坐标
     # 不受影响。渲染器按区块中实际最大偏移动态预留缓存边距。
     render_offset_blocks = (0.0, 0.0)

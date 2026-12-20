@@ -179,12 +179,14 @@ class GameManager:
             else:
                 self.client.hold_mouse_buttons[0] = False
             if mouse_button[2]:
-                if player.choosing_entity is not None:
+                if getattr(self.client, "under_dev", False) and player.game_mode.holding_debug_stick():
+                    if not self.client.hold_mouse_buttons[2]:
+                        player.game_mode.inspect_target()
+                elif player.choosing_entity is not None:
                     player.game_mode.right_click_on_entity(player.choosing_entity)
-                    self.client.hold_mouse_buttons[2] = True
                 else:
                     self.client.hold_key_map["mouse_right"](player.choosing_block)
-                    self.client.hold_mouse_buttons[2] = True
+                self.client.hold_mouse_buttons[2] = True
             else:
                 stop_item_use = getattr(player.game_mode, "stop_item_use", None)
                 if callable(stop_item_use):

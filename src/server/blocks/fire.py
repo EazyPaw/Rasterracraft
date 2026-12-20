@@ -100,6 +100,7 @@ class FIRE(Block):
     blast_resistance = 0.0
     drops = ()
     age = 0
+    debug_nbt_defaults = ("age",)
     _scheduled_tick = None
 
     def parse_nbt(self) -> dict:

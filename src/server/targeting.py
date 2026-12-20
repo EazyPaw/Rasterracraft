@@ -120,8 +120,8 @@ def pick_source_water(player, context, *, include_lava=False):
     return None
 
 
-def pick_entity(player, world, entities, direction):
-    """Return the first live attackable entity before any blocking geometry."""
+def pick_entity(player, world, entities, direction, *, include_non_attackable=False):
+    """Return the first eligible live entity before any blocking geometry."""
     try:
         dx, dy = map(float, direction)
         length = math.hypot(dx, dy)
@@ -136,7 +136,7 @@ def pick_entity(player, world, entities, direction):
     for entity in (part for parent in entities for part in damage_targets(parent)):
         if (entity is player or getattr(entity, "removed", False)
                 or getattr(entity, "health", 0) <= 0
-                or not getattr(entity, "attackable", True)
+                or not (include_non_attackable or getattr(entity, "attackable", True))
                 or int(getattr(entity, "z", 0)) != int(getattr(player, "z", 0))
                 or getattr(entity, "world", world) is not world):
             continue

@@ -3069,6 +3069,15 @@ class SLIME_BALL(Material):
     _texture_path = "items.slimeball"
 
 
+@register_material
+class DEBUG_STICK(Material):
+    name_id = "debug_stick"
+    name = "item.rasterracraft.debug_stick.name"
+    _texture_path = "items.stick"
+    enchantment_glint = True
+    max_stack_size = 1
+
+
 class CartItem(Material):
     max_stack_size = 1
 

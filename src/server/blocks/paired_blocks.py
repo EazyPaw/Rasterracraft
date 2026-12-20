@@ -103,6 +103,7 @@ class PairedBlock(Block):
 
 
 class DoorBlock(PairedBlock):
+    debug_nbt_defaults = ("powered",)
     """Two-cell wooden door adapted from Minecraft's DoorBlock state model."""
     circuit = True
     powered = False

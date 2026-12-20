@@ -3,7 +3,9 @@ import logging
 import math
 
 from src.server.entity import Entity
+from src.server import debug_stick
 from src.server.block_class import PlacementContext
+from src.server.dragon_geometry import DragonPart
 from src.server.location import Location
 from src.server.inventory import (
     close_open_inventory_containers,
@@ -362,6 +364,7 @@ _SPECTATOR_BLOCKED_PACKETS = frozenset(
         "PickupItem",
         "AttackEntity",
         "InteractEntity",
+        "DebugStickAction",
         "InventoryClick",
         "ContainerClick",
         "ContainerQuickMove",
@@ -389,7 +392,9 @@ def decode_packet(packet: dict, player: Player) -> None:
         decoded = decode_payload(packet, SERVERBOUND)
         if getattr(player, "_disconnecting", False) and decoded.name != "DisconnectAck":
             return
-        if decoded.name == "BreakBlock" or (
+        if decoded.name == "DebugStickAction" and not debug_stick.can_inspect(player):
+            return
+        if decoded.name in {"BreakBlock", "DebugStickAction"} or (
             decoded.name == "PlayerAction"
             and decoded.get("action") in ("continue_breaking", "abort_breaking")
         ):
@@ -622,6 +627,35 @@ def _handle_break_block(packet: dict, player: Player) -> None:
 @SERVER_PACKET_DISPATCHER.handler("RightClick")
 def _handle_right_click(packet: dict, player: Player) -> None:
     _process_right_click(packet, player)
+
+
+@SERVER_PACKET_DISPATCHER.handler("DebugStickAction")
+def _handle_debug_stick(packet: dict, player: Player) -> None:
+    if not debug_stick.can_inspect(player):
+        return
+    action = packet.get("action")
+    if action in ("set", "close"):
+        debug_stick.edit_inspection(player, packet)
+        return
+    if action == "block":
+        position = _read_block_position(packet)
+        if (
+            position is None or not _can_player_reach_block(player, *position)
+            or _validate_block_selection(packet, player, position, allow_air=True) is None
+        ):
+            return
+        target = player.world.get_block(*position)
+        if target.block_id != "air":
+            debug_stick.open_inspection(player, target, position)
+    elif action == "entity":
+        direction = packet.get("direction")
+        if not isinstance(direction, (tuple, list)):
+            return
+        world = player.world
+        candidates = (*tuple(world.entities.values()), *tuple(world.server.players))
+        target = pick_entity(player, world, candidates, direction, include_non_attackable=True)
+        if target is not None:
+            debug_stick.open_inspection(player, target.parent if isinstance(target, DragonPart) else target)
 
 
 @SERVER_PACKET_DISPATCHER.handler("PickupItem")

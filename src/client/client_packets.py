@@ -876,12 +876,37 @@ def _handle_gamemode_update(packet: dict, client: "Client") -> None:
         return
     gamemode_type = get_gamemode_by_id(packet["new_mode"])
     _stop_local_item_use(client.client_player)
+    from src.client.GUI.debug_stick import DebugStickGUI
+    for gui in tuple(client.render.drawing_GUIs):
+        if isinstance(gui, DebugStickGUI):
+            client.render.close_gui(gui)
     client.client_player.game_mode = gamemode_type(client.client_player)
 
     client._install_game_controls()
 
     if client.loading_screen is not None:
         client.render.show_gui(client.loading_screen)
+
+
+@CLIENT_PACKET_DISPATCHER.handler("DebugStickState")
+def _handle_debug_stick_state(packet: dict, client: "Client") -> None:
+    if not getattr(client, "under_dev", False) or not client.in_game:
+        return
+    from src.client.GUI.debug_stick import DebugStickGUI
+
+    action, session = packet["action"], packet["session"]
+    for gui in tuple(client.render.drawing_GUIs):
+        if isinstance(gui, DebugStickGUI):
+            if action == "open":
+                client.render.close_gui(gui)
+            elif gui.session == session:
+                if action == "close":
+                    gui.close(notify=False)
+                else:
+                    gui.update_fields(packet)
+                return
+    if action == "open":
+        client.render.show_gui(DebugStickGUI(client.render, packet))
 
 
 @CLIENT_PACKET_DISPATCHER.handler("StructureBuildState")

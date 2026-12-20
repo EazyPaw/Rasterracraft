@@ -1579,7 +1579,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         return pick_entity(player, self.client_world,
                            self.client_world.iter_entities(), self.get_attack_direction())
 
-    def get_hovered_entity(self):
+    def get_hovered_entity(self, *, include_non_attackable=False):
         player = self.client.client_player
         if player is None:
             return None
@@ -1591,7 +1591,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         for entity in self.client_world.iter_entities():
             if getattr(entity, "health", 0) <= 0:
                 continue
-            if not bool(getattr(entity, "attackable", True)):
+            if not (include_non_attackable or getattr(entity, "attackable", True)):
                 continue
             if int(getattr(entity, "z", 0)) != int(getattr(player, "z", 0)):
                 continue

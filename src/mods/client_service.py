@@ -256,7 +256,10 @@ class ClientModService:
     def start_server(self, save_id: str | None) -> None:
         if self.busy or self.uncertain or self.manager.broken:
             raise ModError("Mod operation unfinished; restart required")
-        self.start_future = self.executor.submit(self.rpc, "start", save_id=save_id)
+        self.start_future = self.executor.submit(
+            self.rpc, "start", save_id=save_id,
+            debug_stick_enabled=self.client.under_dev,
+        )
 
     def network_mods(self) -> list[NetworkMod]:
         # A remote server must see only code loaded on this client, never Mods

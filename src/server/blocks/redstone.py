@@ -35,6 +35,11 @@ def update(block, **values):
 
 
 class Component(Block):
+    debug_nbt_defaults = (
+        "power", "facing", "mount", "ticks", "pending", "mask", "delay",
+        "locked", "inverted", "extended", "open", "powered", "note", "attached",
+        "cooldown",
+    )
     circuit = True
     local_sprite = True
     power = 0

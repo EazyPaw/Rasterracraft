@@ -108,7 +108,10 @@ class Host:
                 if self.manager.pending or self.manager.broken:
                     raise ModError("Unfinished Mod operation; restart required")
                 self.start_pending = True
-                self.start_server(request.get("save_id"))
+                self.start_server(
+                    request.get("save_id"),
+                    debug_stick_enabled=request.get("debug_stick_enabled") is True,
+                )
                 return
             else:
                 raise ModError(f"Unknown Mod host operation: {op}")
@@ -124,12 +127,15 @@ class Host:
             self.reply(ok=False, error=f"{type(error).__name__}: {error}",
                        error_type=type(error).__name__, trace=traceback.format_exc(), **self.status())
 
-    def start_server(self, save_id):
+    def start_server(self, save_id, *, debug_stick_enabled=False):
         from src.server.server_main import Server
 
         try:
             # Patches are installed before creating the Server instance.
-            self.server = Server(integrated=True, save_id=save_id, mod_manager=self.manager)
+            self.server = Server(
+                integrated=True, save_id=save_id, mod_manager=self.manager,
+                debug_stick_enabled=debug_stick_enabled,
+            )
             self.server.mod_host = self
             self.manager.in_game = True
             self.server.init()

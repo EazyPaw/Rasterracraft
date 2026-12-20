@@ -171,6 +171,31 @@ class GameMode(ABC):
             "selection": {"cursor": list(cursor), "fore_place": self.player.fore_place}
         }
 
+    def holding_debug_stick(self):
+        held = self.player.inventory[self.player.selected_slot]
+        return not held.is_empty() and held.material.name_id == "debug_stick"
+
+    def inspect_target(self):
+        if self.name_id == "spectator":
+            return
+        client = self.player.client
+        render = client.render
+        entity = render.get_hovered_entity(include_non_attackable=True)
+        if entity is not None:
+            client.sent_packet({
+                "__class__": "DebugStickAction", "action": "entity",
+                "direction": list(render.get_attack_direction()),
+            })
+            return
+        block = self.player.choosing_block
+        if block is not None and block.location is not None and block.block_id != "air":
+            location = block.location
+            client.sent_packet({
+                "__class__": "DebugStickAction", "action": "block",
+                "x": int(location.x), "y": int(location.y), "z": int(location.z),
+                **self._block_selection_input(),
+            })
+
     def _finish_local_break(self, x, y, z):
         world = self.player.client.client_world
         packet = {
