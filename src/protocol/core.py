@@ -288,7 +288,7 @@ packet_spec("WorldLoadStart", CLIENTBOUND, fields=("regions", "world_id", "envir
 packet_spec("WorldLoadComplete", CLIENTBOUND, fields=("regions",), required=("regions",))
 packet_spec("WeatherUpdate", CLIENTBOUND, fields=("weather", "remaining_ticks"), required=("weather",))
 packet_spec("Particle", CLIENTBOUND, fields=("particle_id", "x", "y", "z", "count", "motion", "data"), required=("particle_id",))
-packet_spec("SoundEffect", CLIENTBOUND, fields=("sound_id", "x", "y", "z", "volume", "pitch", "global"), required=("sound_id",))
+packet_spec("SoundEffect", CLIENTBOUND, fields=("sound_id", "x", "y", "z", "volume", "pitch", "global", "elder_appearance"), required=("sound_id",))
 packet_spec("InventoryUpdate", CLIENTBOUND, fields=("inventory", "equipment", "crafting", "cursor", "selected_slot", "health", "absorption_amount", "food_level", "saturation", "blocking", "using_bow", "bow_draw_ticks", "attributes", "active_effects", "click_sequence"), required=("inventory",))
 packet_spec("FurnaceOpen", CLIENTBOUND, fields=("container", "slots", "burn_time", "burn_time_total", "cook_time", "cook_time_total"), required=("container",))
 packet_spec("FurnaceUpdate", CLIENTBOUND, fields=("container", "slots", "burn_time", "burn_time_total", "cook_time", "cook_time_total"), required=("container",))

@@ -1643,6 +1643,111 @@ class SPIDER_EYE(Food):
     consumption_effects = (("poison", 5 * 20, 0, 1.0),)
 
 
+# Java 1.10 magma block.
+# @register_material
+# class MAGMA_BLOCK(BlockItem):
+#     name_id = target_block_id = "magma_block"
+#     name = "tile.magma.name"
+
+
+@register_material
+class GOLD_BLOCK(BlockItem):
+    name_id = target_block_id = "gold_block"
+    name = "tile.blockGold.name"
+
+
+@register_material
+class SEA_LANTERN(BlockItem):
+    name_id = target_block_id = "sea_lantern"
+    name = "tile.seaLantern.name"
+
+
+@register_material
+class SPONGE(BlockItem):
+    name_id = target_block_id = "sponge"
+    name = "tile.sponge.dry.name"
+
+
+@register_material
+class WET_SPONGE(BlockItem):
+    name_id = target_block_id = "wet_sponge"
+    name = "tile.sponge.wet.name"
+
+
+@register_material
+class PRISMARINE_SHARD(Material):
+    name_id = "prismarine_shard"
+    name = "item.prismarineShard.name"
+    _texture_path = "items.prismarine_shard"
+
+
+@register_material
+class PRISMARINE_CRYSTALS(Material):
+    name_id = "prismarine_crystals"
+    name = "item.prismarineCrystals.name"
+    _texture_path = "items.prismarine_crystals"
+
+
+# Java 1.14 standalone black dye.
+# @register_material
+# class BLACK_DYE(Material):
+#     name_id = "black_dye"
+#     name = "item.blackDye.name"
+#     _texture_path = "items.dye_powder_black"
+
+
+@register_material
+class INK_SAC(Material):
+    name_id = "ink_sac"
+    name = "item.dyePowder.black.name"
+    _texture_path = "items.dye_powder_black"
+
+
+@register_material
+class COD(Food):
+    name_id = "cod"
+    name = "item.fish.cod.raw.name"
+    _texture_path = "items.fish_cod_raw"
+    food_value = 2
+    saturation_modifier = 0.1
+
+
+@register_material
+class SALMON(Food):
+    name_id = "salmon"
+    name = "item.fish.salmon.raw.name"
+    _texture_path = "items.fish_salmon_raw"
+    food_value = 2
+    saturation_modifier = 0.1
+
+
+@register_material
+class COOKED_COD(Food):
+    name_id = "cooked_cod"
+    name = "item.fish.cod.cooked.name"
+    _texture_path = "items.fish_cod_cooked"
+    food_value = 5
+    saturation_modifier = 0.6
+
+
+@register_material
+class COOKED_SALMON(Food):
+    name_id = "cooked_salmon"
+    name = "item.fish.salmon.cooked.name"
+    _texture_path = "items.fish_salmon_cooked"
+    food_value = 6
+    saturation_modifier = 0.8
+
+
+@register_material(aliases=("tropical_fish",))
+class CLOWNFISH(Food):
+    name_id = "clownfish"
+    name = "item.fish.clownfish.raw.name"
+    _texture_path = "items.fish_clownfish_raw"
+    food_value = 1
+    saturation_modifier = 0.1
+
+
 @register_material(aliases=("fish_pufferfish",))
 class PUFFERFISH(Food):
     name_id = "pufferfish"
@@ -1674,11 +1779,23 @@ class BUCKET(Material):
 
 
 @register_material
-class MILK_BUCKET(Material):
+class MILK_BUCKET(Food):
     name_id = "milk_bucket"
     name = "item.milk.name"
     _texture_path = "items.bucket_milk"
     max_stack_size = 1
+    always_edible = True
+    drink = True
+
+    def consume(self, stack, consumer):
+        from src.server.item_class import ItemStack
+
+        if stack.is_empty() or not self.can_consume(consumer):
+            return False
+        consumer.clear_status_effects()
+        if consumer.gamemode.name_id != "creative":
+            consumer.use_with_remainder(stack, ItemStack(BUCKET(), 1))
+        return True
 
 
 @register_material

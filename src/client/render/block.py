@@ -397,7 +397,7 @@ class BlockRenderMixin:
         cache = self.block_section_animation_cache
         if probe_key in cache:
             cache.move_to_end(probe_key)
-            texture_paths, animation_intervals = cache[probe_key]
+            texture_paths, animation_intervals, _ = cache[probe_key]
         else:
             section_w = self.BLOCK_SECTION_WIDTH
             section_h = self.BLOCK_SECTION_HEIGHT
@@ -406,13 +406,13 @@ class BlockRenderMixin:
             x1 = x0 + section_w - 1
             y1 = y0 + section_h - 1
             get_block = self.client_world.get_block
-            paths: set[str] = set()
+            paths: dict[str, set[tuple[int, int]]] = {}
             intervals: set[int] = set()
 
             def record_animation(block):
                 path = self._animated_texture_path(block)
                 if path is not None:
-                    paths.add(path)
+                    paths.setdefault(path, set()).add((x, y))
                 interval = getattr(block, "render_animation_interval_ms", 0)
                 if interval > 0:
                     intervals.add(interval)
@@ -427,7 +427,7 @@ class BlockRenderMixin:
 
             texture_paths = tuple(sorted(paths))
             animation_intervals = tuple(sorted(intervals))
-            cache[probe_key] = (texture_paths, animation_intervals)
+            cache[probe_key] = (texture_paths, animation_intervals, paths)
             if len(cache) > self.MAX_BLOCK_SECTION_ANIMATION_CACHE:
                 cache.popitem(last=False)
 
@@ -448,6 +448,30 @@ class BlockRenderMixin:
                 frame_keys.append(frame_key)
         return tuple(frame_keys) if frame_keys else 0
 
+    def changed_animation_cells(self, sx, sy, version, old_frames, new_frames):
+        """Return dirty world cells, or None when the entire section is needed."""
+        if not old_frames or not new_frames:
+            return None
+        info = self.block_section_animation_cache.get((sx, sy, version))
+        if not info or self._get_block_section_render_padding(sx, sy, version):
+            return None
+        previous, current = dict(old_frames), dict(new_frames)
+        if previous.keys() != current.keys():
+            return None
+        cells = set()
+        for key, frame in current.items():
+            if previous[key] == frame:
+                continue
+            if not isinstance(key, tuple) or key[0] not in {
+                "blocks.sea_lantern", "blocks.prismarine_rough", "blocks.water_still", "blocks.water_flow"
+            }:
+                return None
+            positions = info[2].get(key[0])
+            if not positions:
+                return None
+            cells.update(positions)
+        return cells or None
+
     def _render_block_range(
         self,
         target: pygame.Surface,
@@ -464,6 +488,8 @@ class BlockRenderMixin:
         sky_color: tuple[int, int, int],
         *,
         debug: bool = False,
+        changed_cells=None,
+        corner_cache=None,
     ) -> None:
         cw = self.client_world
         light_map = cw.light_map
@@ -473,6 +499,12 @@ class BlockRenderMixin:
         get_block = cw.get_block
         ao_mul = self.ao_multiple
         font = self.default_font
+
+        if changed_cells:
+            origin_x, origin_y = x_start, y_end
+            xs, ys = zip(*changed_cells)
+            x_start, x_end = min(xs), max(xs)
+            y_start, y_end = min(ys), max(ys)
 
         # 扩展一圈用于 AO / 光照邻域计算。
         x_min = x_start - 1
@@ -554,7 +586,7 @@ class BlockRenderMixin:
                 return 0.0
             return block_light_levels[x - x_min][y - y_min]
 
-        if not debug:
+        if not debug and not changed_cells:
             first_block = blocks0[1][1] if x_len > 2 and y_len > 2 else None
             can_tile_section = (
                 first_block is not None
@@ -664,6 +696,11 @@ class BlockRenderMixin:
                 j = y - y_min
                 b0 = blocks0[i][j]
                 b1 = blocks1[i][j]
+                if changed_cells:
+                    if (x, y) not in changed_cells:
+                        continue
+                    target.fill((0, 0, 0, 0), ((x - origin_x) * block_size,
+                                (origin_y - y) * block_size, block_size, block_size))
                 precomposed_texture = None
 
                 if (
@@ -698,6 +735,7 @@ class BlockRenderMixin:
                             ao_mul,
                             debug,
                             font,
+                            corner_cache=corner_cache,
                         )
 
                 if b0 is not None and b0.block_id != "air":
@@ -725,6 +763,7 @@ class BlockRenderMixin:
                         debug,
                         font,
                         texture_override=precomposed_texture,
+                        corner_cache=corner_cache,
                     )
 
     def _get_block_section_surface(
@@ -776,8 +815,21 @@ class BlockRenderMixin:
             and old_key[1] == section_y
             and old_key[2] == bs
         ]
+        # A frame change of a tile-sized material needs only its own cells.
+        # Repaint both layers there. Lighting, geometry or padding changes
+        # still require the original full rebuild.
+        changed_cells = None
+        surface = None
         for old_key in old_keys:
-            self._recycle_block_section_surface(cache.pop(old_key))
+            old_surface = cache.pop(old_key)
+            if not padding and old_key[3] == lighting_key and old_key[5] == version_key:
+                changed_cells = self.changed_animation_cells(
+                    section_x, section_y, version_key, old_key[4], tick_key
+                )
+                if changed_cells:
+                    surface = old_surface
+                    continue
+            self._recycle_block_section_surface(old_surface)
 
         incoming_bytes = surface_w * surface_h * 4
         max_cache_bytes = getattr(
@@ -799,17 +851,27 @@ class BlockRenderMixin:
             cache_bytes -= self._surface_memory_bytes(old_surface)
             self._recycle_block_section_surface(old_surface)
 
-        pool = self.block_section_surface_pool.get(pool_key)
-        if pool:
-            surface = pool.pop()
-            if not pool:
-                self.block_section_surface_pool.pop(pool_key, None)
-        else:
-            surface = pygame.Surface(
-                (surface_w, surface_h), pygame.SRCALPHA
-            ).convert_alpha()
-        surface.fill((0, 0, 0, 0))
+        if surface is None:
+            pool = self.block_section_surface_pool.get(pool_key)
+            if pool:
+                surface = pool.pop()
+                if not pool:
+                    self.block_section_surface_pool.pop(pool_key, None)
+            else:
+                surface = pygame.Surface(
+                    (surface_w, surface_h), pygame.SRCALPHA
+                ).convert_alpha()
+            surface.fill((0, 0, 0, 0))
 
+        # The same section surface can be recycled for another location.
+        # Only a partial redraw guarantees unchanged light and geometry.
+        colors = getattr(self, "block_section_colors", None)
+        corner_cache = None
+        if colors is not None:
+            if not changed_cells:
+                colors.pop(surface, None)
+            if tick_key:
+                corner_cache = colors.setdefault(surface, {})
         local_cam_x = x0 + section_w / 2 - 0.5
         local_cam_y = y0 + section_h / 2 + 0.5
         self._render_block_range(
@@ -826,6 +888,8 @@ class BlockRenderMixin:
             sky_light_weight,
             sky_color,
             debug=False,
+            changed_cells=changed_cells,
+            corner_cache=corner_cache,
         )
 
         cache[key] = surface
@@ -1282,44 +1346,9 @@ class BlockRenderMixin:
                         texture_override=precomposed_texture,
                     )
 
-    def _draw_block_optimized(
-        self,
-        screen: pygame.Surface,
-        bs: int,
-        cam_x: float,
-        cam_y: float,
-        sw: float,
-        sh: float,
-        x: int,
-        y: int,
-        z: int,
-        block: "Block",
-        light_levels: list[list[float]],
-        block_info: list[list[int]],
-        is_solid,
-        get_light,
-        get_sky,
-        get_block_l,
-        sky_color: tuple[int, int, int],
-        x_min: int,
-        y_min: int,
-        ao_mul: float,
-        debug: bool,
-        font: pygame.font.Font,
-        texture_override: pygame.Surface | None = None,
-    ) -> None:
-        """绘制单个方块，应用四角光照 + AO + 纹理缓存。
-
-        管线：
-        1. 计算四角总光照（TL/TR/BL/BR 四点平均）
-        2. 分离天空/方块光照贡献，计算天空占比
-        3. AO 计算（仅 z=1 背景层受周围实体方块影响）
-        4. 计算最终角颜色（含色调）
-        5. 从缓存获取/生成光照纹理
-        6. 绘制到屏幕
-
-        参数较多以消除属性访问开销——这是每帧调用的热路径。
-        """
+    def _block_corner_colors(
+        self, x, y, z, block, is_solid, get_light, get_sky, get_block_l, sky_color, ao_mul
+    ):
         # ---- 1. 四角总光照（四点平均平滑） ----
         center = get_light(x, y)
         tl = (
@@ -1456,6 +1485,56 @@ class BlockRenderMixin:
         color_bl = self._compute_corner_color(fbl_q, sr_bl_q, sky_color, ao_bl)
         color_br = self._compute_corner_color(fbr_q, sr_br_q, sky_color, ao_br)
 
+        return color_tl, color_tr, color_bl, color_br
+
+    def _draw_block_optimized(
+        self,
+        screen: pygame.Surface,
+        bs: int,
+        cam_x: float,
+        cam_y: float,
+        sw: float,
+        sh: float,
+        x: int,
+        y: int,
+        z: int,
+        block: "Block",
+        light_levels: list[list[float]],
+        block_info: list[list[int]],
+        is_solid,
+        get_light,
+        get_sky,
+        get_block_l,
+        sky_color: tuple[int, int, int],
+        x_min: int,
+        y_min: int,
+        ao_mul: float,
+        debug: bool,
+        font: pygame.font.Font,
+        texture_override: pygame.Surface | None = None,
+        corner_cache=None,
+    ) -> None:
+        """绘制单个方块，应用四角光照 + AO + 纹理缓存。
+
+        管线：
+        1. 计算四角总光照（TL/TR/BL/BR 四点平均）
+        2. 分离天空/方块光照贡献，计算天空占比
+        3. AO 计算（仅 z=1 背景层受周围实体方块影响）
+        4. 计算最终角颜色（含色调）
+        5. 从缓存获取/生成光照纹理
+        6. 绘制到屏幕
+
+        参数较多以消除属性访问开销——这是每帧调用的热路径。
+        """
+        colors = corner_cache.get((x, y, z)) if corner_cache is not None else None
+        if colors is None:
+            colors = self._block_corner_colors(
+                x, y, z, block, is_solid, get_light, get_sky, get_block_l, sky_color, ao_mul
+            )
+            if corner_cache is not None:
+                corner_cache[x, y, z] = colors
+        color_tl, color_tr, color_bl, color_br = colors
+
         # ---- 4. 屏幕坐标 ----
         # 方块占据世界坐标 [y, y+1]，用 y+1 定位顶部，纹理从顶部向下绘制
         sx = (x - cam_x - 0.5) * bs + sw // 2
@@ -1519,28 +1598,7 @@ class BlockRenderMixin:
         if key in cache:
             lit_tex = cache[key]
             cache.move_to_end(key)
-        elif tex_h < bs:
-            # ---- 非完整高度方块（如雪层） ----
-            # 为纹理实际高度创建独立渐变，避免与下方方块光照叠加造成视觉断层
-            ratio = tex_h / bs
-            color_tl_p = lerp_color(color_bl, color_tl, ratio)
-            color_tr_p = lerp_color(color_br, color_tr, ratio)
-
-            grad = self._make_corner_gradient(bs,tex_h,color_tl_p,color_tr_p,color_bl,color_br)
-
-            lit_tex = tex.copy()
-            lit_tex.blit(grad, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
-            cache[key] = lit_tex
-            self._trim_surface_cache(
-                cache,
-                self.MAX_LIT_CACHE,
-                getattr(self, "MAX_LIT_CACHE_BYTES", None),
-                bs * bs * 4,
-            )
         else:
-            # ---- 完整高度方块（走缓存） ----
-            # 7a. 获取/生成渐变纹理
-            # 同一组光照颜色在不同镜头缩放下需要不同尺寸的渐变 Surface。
             # Brightness/tint have already been quantized. Dropping more RGB
             # bits here aliases dim gradients and introduces visible seams.
             grad_key = (
@@ -1556,7 +1614,16 @@ class BlockRenderMixin:
                 grad = grad_cache[grad_key]
                 grad_cache.move_to_end(grad_key)
             else:
-                grad = self._make_corner_gradient(bs,bs,color_tl,color_tr,color_bl,color_br)
+                if tex_h < bs:
+                    # A cropped water tile still samples the same vertical
+                    # interval of the full gradient on each animation frame.
+                    ratio = tex_h / bs
+                    grad = self._make_corner_gradient(
+                        bs, tex_h, lerp_color(color_bl, color_tl, ratio),
+                        lerp_color(color_br, color_tr, ratio), color_bl, color_br
+                    )
+                else:
+                    grad = self._make_corner_gradient(bs,bs,color_tl,color_tr,color_bl,color_br)
                 if tex_h > bs:
                     # Overhanging models retain the block's gradient at their
                     # base, with top-edge lighting continued up to the book.

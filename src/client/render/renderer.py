@@ -23,6 +23,8 @@ import pygame
 
 from src.client.GUI.gui import GUI
 from src.client.camera import Camera
+# from src.client.bubble_columns import draw_columns  # Java 1.13 bubble columns.
+from src.client.render.submerged import draw_swimming_animals
 from src.client.status_effect_shader import StatusEffectShader
 from src.server.biome import get_biome_by_id
 from src.server.block_class import PlacementContext
@@ -201,7 +203,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
 
         # ---- 渲染缓存（LRU 淘汰策略） ----
         self.gradient_cache: OrderedDict[tuple, pygame.Surface] = SurfaceCache()
-        self.MAX_GRADIENT_CACHE: int = 256
+        self.MAX_GRADIENT_CACHE: int = 512
         self.MAX_GRADIENT_CACHE_BYTES: int = 8 * 1024 * 1024
         self.lit_tex_cache: OrderedDict[tuple, pygame.Surface] = SurfaceCache()
         self.MAX_LIT_CACHE: int = 768
@@ -228,6 +230,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         self.MAX_TINTED_SURFACE_CACHE_BYTES: int = 12 * 1024 * 1024
         self.block_section_cache: OrderedDict[tuple, pygame.Surface] = OrderedDict()
         self.block_section_bounds = WeakKeyDictionary()
+        self.block_section_colors = WeakKeyDictionary()
         self.MAX_BLOCK_SECTION_CACHE: int = 192
         self.MAX_BLOCK_SECTION_CACHE_BYTES: int = 32 * 1024 * 1024
         self.block_section_surface_pool: dict[
@@ -235,9 +238,9 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         ] = {}
         self.MAX_BLOCK_SECTION_SURFACE_POOL: int = 16
         self.MAX_BLOCK_SECTION_SURFACE_POOL_BYTES: int = 8 * 1024 * 1024
-        self.block_section_animation_cache: OrderedDict[tuple, tuple[tuple[str, ...], tuple[int, ...]]] = (
-            OrderedDict()
-        )
+        self.block_section_animation_cache: OrderedDict[
+            tuple, tuple[tuple[str, ...], tuple[int, ...], dict[str, set[tuple[int, int]]]]
+        ] = OrderedDict()
         self.MAX_BLOCK_SECTION_ANIMATION_CACHE: int = 256
         self.block_section_direct_cache: OrderedDict[tuple, bool] = OrderedDict()
         self.MAX_BLOCK_SECTION_DIRECT_CACHE: int = 256
@@ -722,6 +725,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
             "block_section_cache",
             "block_section_geometry_cache",
             "block_section_bounds",
+            "block_section_colors",
             "block_section_surface_pool",
             "block_section_padding_cache",
             "_weather_texture_cache",
@@ -1083,6 +1087,8 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     if mark:
                         mark("blocks")
                     self.extensions.run("terrain", self)
+                    dry_entities = draw_swimming_animals(self, foreground_entities)
+                    # draw_columns(self)
                     if mark:
                         mark("terrain_effects")
                     self.draw_structure_build_outline()
@@ -1091,7 +1097,8 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     self.draw_precipitation()
                     if mark:
                         mark("weather_and_structure_overlay")
-                    self.draw_entities(z_filter=0, entities=foreground_entities)
+                    self.draw_entities(z_filter=0, entities=dry_entities)
+                    self._entity_render_may_have_written = bool(foreground_entities)
                     self.extensions.run("occluders", self)
                     if mark:
                         mark("foreground_entities")
@@ -1113,6 +1120,10 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     self._apply_bow_view_zoom()
                     self.draw_portal_effect()
                     self.draw_sleep_overlay()
+                    apparition = getattr(self.client_world, "elder_appearance_start", None)
+                    if apparition is not None:
+                        from src.client.aquatic import draw_apparition
+                        draw_apparition(self, apparition)
                     if mark:
                         mark("world_effects")
                     # Escape/menu events originate on InGameThread. Defer
@@ -1337,6 +1348,8 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
             and local_mode != "spectator"
         ):
             return False
+        if getattr(entity, "beam", None):
+            return True  # A beam can enter the viewport from off screen.
         if entity.entity_id == "ender_dragon":
             # The skeleton culls its complete wings, tail and death rays.
             return True
@@ -1660,7 +1673,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 tint.fill((255, 255, 255, 20), rect)
             self.screen.blit(tint, (left, top))
 
-        if block.block_id == "air":
+        if block.block_id in ("air", "water"):
             left, top = project((0, 1))
             outline = pygame.Rect(left, top, self.block_size, self.block_size)
             draw_dashed_rect(

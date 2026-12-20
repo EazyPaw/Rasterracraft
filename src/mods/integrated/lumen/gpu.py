@@ -426,7 +426,7 @@ class Compositor:
             visual.lighting.prepare(render,visual.settings,visual.preset,gpu=True)
         if profile:
             started = profile.detail("lumen.prepare_inputs", started)
-        self.draw_sections()
+        self.draw_sections(render)
         if profile:
             started = profile.detail("lumen.gl_sections", started)
         terrain_rect = self.upload_layer(0, self.foreground)
@@ -632,7 +632,7 @@ class Compositor:
                 profile.detail("lumen.gl_capture_readback", started)
             return image
 
-    def draw_sections(self):
+    def draw_sections(self, render):
         import moderngl
         section_positions = tuple((key, int(x), int(y), tuple(bounds) if bounds is not None else None)
                                   for _, (x, y), bounds, key in self.sections)
@@ -650,21 +650,36 @@ class Compositor:
                 bounds = surface.get_rect()
             if x + bounds.right < 0 or y + bounds.bottom < 0 or x + bounds.x > self.size[0] or y + bounds.y > self.size[1]:
                 continue
-            texture = self.section_cache.get(key)
-            if texture is None:
-                cropped = surface.subsurface(bounds).copy()
-                texture = self.ctx.texture(cropped.get_size(), 4)
+            # Retain a single GPU allocation across animation frames. Only
+            # transfer the changed subrectangle when bounds and lighting match.
+            world, sx, sy, bs, lighting, frames, version = key
+            slot = (world, sx, sy, bs, lighting, version, tuple(bounds))
+            cached = self.section_cache.get(slot)
+            dirty = bounds
+            if cached is None:
+                texture = self.ctx.texture(bounds.size, 4)
                 texture.swizzle = "BGRA"
                 texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
-                texture.write(cropped.get_view("1"))
                 incoming = bounds.w * bounds.h * 4
                 while self.section_cache and self.section_bytes + incoming > self.section_limit:
-                    _, old = self.section_cache.popitem(last=False)
+                    _, (old, _) = self.section_cache.popitem(last=False)
                     self.section_bytes -= old.width * old.height * 4
                     old.release()
-                self.section_cache[key] = texture
                 self.section_bytes += incoming
-            self.section_cache.move_to_end(key)
+            else:
+                texture, previous = cached
+                if previous == frames:
+                    dirty = None
+                elif cells := render.changed_animation_cells(sx, sy, version, previous, frames):
+                    xs, ys = zip(*cells)
+                    left = (min(xs) - sx * render.BLOCK_SECTION_WIDTH) * bs
+                    top = ((sy + 1) * render.BLOCK_SECTION_HEIGHT - 1 - max(ys)) * bs
+                    dirty = bounds.clip((left, top, (max(xs)-min(xs)+1)*bs, (max(ys)-min(ys)+1)*bs))
+            if dirty:
+                cropped = surface.subsurface(dirty).copy()
+                texture.write(cropped.get_view("1"), viewport=tuple(dirty.move(-bounds.x, -bounds.y)))
+            self.section_cache[slot] = texture, frames
+            self.section_cache.move_to_end(slot)
             texture.use(0)
             self.block_program["rect"].value = (x + bounds.x, y + bounds.y, bounds.w, bounds.h)
             self.block_vao.render(mode=moderngl.TRIANGLE_STRIP)
@@ -672,7 +687,7 @@ class Compositor:
         self.drawn_sections = section_positions
 
     def release(self):
-        for resource in (*self.textures.values(), *self.upload_buffers.values(), *self.section_cache.values(), self.framebuffer,
+        for resource in (*self.textures.values(), *self.upload_buffers.values(), *(v[0] for v in self.section_cache.values()), self.framebuffer,
                          *(resource for pair in self.scenery_tiles.values() for resource in pair),
                          *(resource for pair in self.scenery_layers for resource in pair),
                          self.scenery_fbo, self.scenery_target, self.scenery_program, self.scenery_vao,

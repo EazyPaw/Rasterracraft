@@ -50,6 +50,8 @@ class ClientWorld:
         self.weather = "clear"
         self.weather_remaining_ticks = 0
         self.client = client
+        # Java 1.13 bubble columns are disabled.
+        # self.bubble_cells: dict[int, set[tuple[int, int, int]]] = {}
         self._render_revision = 0
         self._render_chunk_versions: dict[int, int] = {}
         self._chunk_state_lock = threading.RLock()
@@ -139,6 +141,7 @@ class ClientWorld:
         if indices.size and int(indices.max()) >= len(palette):
             raise ValueError("Chunk block palette index is out of range")
         chunk_array = np.full((16, height, depth), AIR(), dtype=Block)
+        # bubbles = set()
         stride = height * depth
         for flat_index, palette_index in enumerate(indices):
             if flat_index and flat_index % 1024 == 0:
@@ -152,6 +155,8 @@ class ClientWorld:
             block.write_nbt(block_data.get("nbt", {}))
             block.location = Location(self, rx * 16 + x, y, z)
             chunk_array[x, y, z] = block
+            # if getattr(block, "bubble_direction", 0):
+            #     bubbles.add((rx*16+x, y, z))
 
         sky = (
             np.frombuffer(data["sky_light"], dtype=np.uint8).reshape(16, height).copy()
@@ -181,6 +186,8 @@ class ClientWorld:
             ).items():
                 block.location = Location(self, world_x, y, z)
                 chunk_array[world_x % 16, y, z] = block
+                # self._track_bubbles(bubbles, (world_x, y, z), block)
+            # self.bubble_cells[rx] = bubbles
             self._regions[rx] = chunk_array
             light_changed_during_load = self._light_update_epochs.get(
                 rx, 0
@@ -211,6 +218,7 @@ class ClientWorld:
         if load_version is None:
             load_version = self.begin_chunk_load(rx)
         chunk_array = np.full((16, self.y_max, 2), AIR(), dtype=Block)
+        # bubbles = set()
         logging.debug(f"Loading chunk {rx}")
         for key, value in chunk.items():
             x, y, z = map(int, key.split(","))
@@ -219,6 +227,8 @@ class ClientWorld:
             block.write_nbt(value.get("nbt", {}))
             block.location = Location(self, world_x, y, z)  # 使用绝对坐标
             chunk_array[x][y][z] = block
+            # if getattr(block, "bubble_direction", 0):
+            #     bubbles.add((world_x, y, z))
         with self._chunk_state_lock:
             if self._chunk_load_versions.get(rx) != load_version:
                 return
@@ -226,6 +236,8 @@ class ClientWorld:
             for (world_x, y, z), block in pending_updates.items():
                 block.location = Location(self, world_x, y, z)
                 chunk_array[world_x % 16, y, z] = block
+                # self._track_bubbles(bubbles, (world_x, y, z), block)
+            # self.bubble_cells[rx] = bubbles
             self._regions[rx] = chunk_array
             self._loading_chunks.discard(rx)
             self._mark_render_chunk_dirty(rx)
@@ -462,6 +474,7 @@ class ClientWorld:
         with self._chunk_state_lock:
             self._discard_chunk_predictions(x)
             self._regions.pop(x, None)
+            # self.bubble_cells.pop(x, None)
             self.light_map.pop(x, None)
             self.sky_light_map.pop(x, None)
             self.block_light_map.pop(x, None)
@@ -525,7 +538,9 @@ class ClientWorld:
 
     def remove_entity(self, entity_uuid: str):
         with self._entities_lock:
-            self.entities.pop(str(entity_uuid), None)
+            removed = self.entities.pop(str(entity_uuid), None)
+            if removed is not None and getattr(removed, "beam", None):
+                removed.skeleton.stop_beam()
             self._break_progress.pop(str(entity_uuid), None)
 
     def iter_entities(self):
@@ -623,6 +638,7 @@ class ClientWorld:
                     pending.server_block = block
                 elif (chunk := self._regions.get(rx)) is not None:
                     chunk[x % 16, y, z] = block
+                    # self._track_bubbles(self.bubble_cells.setdefault(rx, set()), position, block)
                     dirty_chunks.add(rx)
             for rx in dirty_chunks:
                 self._mark_render_chunk_dirty(rx)
@@ -649,10 +665,18 @@ class ClientWorld:
                 self._show_block(position, block)
             return prediction_id
 
+    # @staticmethod
+    # def _track_bubbles(cells, position, block):
+    #     if getattr(block, "bubble_direction", 0):
+    #         cells.add(position)
+    #     else:
+    #         cells.discard(position)
+
     def _show_block(self, position: tuple[int, int, int], block: Block) -> None:
         x, y, z = position
         rx = x // 16
         self._regions[rx][x % 16, y, z] = block
+        # self._track_bubbles(self.bubble_cells.setdefault(rx, set()), position, block)
         self._mark_render_chunk_dirty(rx)
 
     def finish_block_prediction(self, prediction_id: str) -> None:
@@ -847,6 +871,8 @@ class ClientWorld:
                         if block.is_source
                         else getattr(block, "flowing_sound", None)
                     )
+                    # if getattr(block, "bubble_direction", 0):
+                    #     sound_id = "game.neutral.swim"
                     if not sound_id:
                         continue
                     distance = (x + 0.5 - px) ** 2 + (y + 0.5 - py) ** 2 + (z - pz) ** 2

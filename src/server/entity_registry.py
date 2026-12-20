@@ -128,6 +128,7 @@ def _load_builtin_entities() -> None:
         return
 
     from src.server.entities import (  # noqa: F401
+        aquatic,
         arrow,
         chicken,
         creeper,

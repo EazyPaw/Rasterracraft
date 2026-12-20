@@ -51,16 +51,18 @@ def client_method(func):
     """
     sig = inspect.signature(func)
     client_param = sig.parameters.get("client")
+    # Resolve this once per method. Inspecting the whole signature for every
+    # animated tile dominates texture lookup when the image is already cached.
+    client_slot = None
+    if client_param is not None and client_param.kind in (
+        inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD
+    ):
+        client_slot = tuple(sig.parameters).index("client")
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         if client_param is not None and "client" not in kwargs:
-            # 检查 client 是否已通过位置参数传入
-            try:
-                bound = sig.bind_partial(*args, **kwargs)
-            except TypeError:
-                bound = None
-            if bound is None or "client" not in bound.arguments:
+            if client_slot is None or len(args) <= client_slot:
                 client = get_client()
                 if client is not None:
                     kwargs["client"] = client

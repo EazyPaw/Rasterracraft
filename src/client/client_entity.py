@@ -22,6 +22,7 @@ from src.server.entities.egg import EggSkeleton
 from src.server.entities.ender_pearl import EnderPearlSkeleton
 from src.server.entities.ender_eye import EnderEyeSkeleton
 from src.client.ender_entities import EndermanSkeleton, EndermiteSkeleton
+from src.client.aquatic import AquaticSkeleton, TEXTURES as AQUATIC_TEXTURES
 from src.client.hostile_models import CreeperSkeleton, SpiderSkeleton
 from src.server.entities.arrow import ArrowSkeleton
 from src.server.blocks import get_block_by_id
@@ -393,6 +394,15 @@ class ClientEntity:
                     entry.get("nbt", {}),
                 )
         self._ensure_skeleton()
+        if isinstance(self.skeleton, AquaticSkeleton):
+            # self.puff_ticks = int(packet.get("puff_ticks", 0))  # Java 1.13 pufferfish.
+            if "squid_pose" in packet:
+                self.squid_pose = packet["squid_pose"]
+                self.squid_received_at = time.perf_counter()
+            self.spikes = packet.get("spikes", False)
+            self.beam = packet.get("beam")
+            if "beam" in packet:
+                self.skeleton.update_sound(self.beam)
         if (
             self.entity_id == "player"
             and self.skeleton is not None
@@ -426,7 +436,9 @@ class ClientEntity:
                 if isinstance(inherited_id, str) and inherited_id and ":" not in inherited_id:
                     render_id = inherited_id
                     break
-        if render_id == "player":
+        if render_id in AQUATIC_TEXTURES:
+            self.skeleton = AquaticSkeleton(self, client=self.client)
+        elif render_id == "player":
             self.skeleton = PlayerSkeleton(self, pinned=False)
         elif render_id == "falling_block":
             self.skeleton = FallingBlockSkeleton(self)

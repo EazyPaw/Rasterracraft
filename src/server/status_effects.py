@@ -75,7 +75,8 @@ class StatusEffect:
                     "block_break_speed",
                     AttributeModifier(
                         modifier_id + ".mining",
-                        0.3**level - 1.0,
+                        # EntityPlayer.getToolDigEfficiency in Java 1.8.9.
+                        (0.3, 0.09, 0.0027, 0.00081)[min(level, 4) - 1] - 1.0,
                         multiplied_total,
                     ),
                 ),

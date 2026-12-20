@@ -15,6 +15,7 @@ EMISSION = {
     "end_portal": (89, 116, 174),
     "lit_redstone_lamp": (255, 182, 82), "redstone_torch": (237, 58, 34),
     "lit_furnace": (255, 130, 42),
+    # "magma_block": (255, 87, 23),  # Java 1.10 magma block.
 }
 
 HALO_RADIUS = 5
@@ -177,7 +178,7 @@ class VoxelLighting:
         wet_faces = []
         raining = getattr(render, "weather_intensity", 0) > .01 and world.environment == 0
         from .weather import wet_surface, rain_coverage
-        from .fluids import eligible
+        from .fluids import water_mask
         for ix in range(nx):
             x = left + ix
             roof = world.get_precipitation_height(x,0) if raining else None
@@ -225,8 +226,8 @@ class VoxelLighting:
                             power *= .28
                         emitters.append((ix, iy, color, 0 if visible is front else 1, power))
                 if name in {"water", "flowing_water"}:
-                    if gpu and eligible(world,x,y):
-                        wet.set_at((ix,ny-1-iy),(0,255,0,255))
+                    if gpu and (mask := water_mask(world, x, y)):
+                        wet.set_at((ix,ny-1-iy),(0,mask,0,255))
                     z = 0 if visible is front else 1
                     level = water_levels.get((x, y, z))
                     if level is None:

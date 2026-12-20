@@ -150,11 +150,21 @@ vec3 scene(vec2 p) {
     bool inAtlas=all(greaterThanEqual(atlas,vec2(0))) && all(lessThanEqual(atlas,vec2(1)));
     vec4 blocks=texture(blocksTexture,screenUV);
     vec4 field=inAtlas?texture(wetTexture,atlas):vec4(0);
-    if(field.g>.5 && blocks.a>.001) {
+    if(field.g>.01 && blocks.a>.001) {
         vec2 tile=fract(atlas*atlasSize/blockSize);
-        vec3 reference=texture(fluidFrames,vec2(tile.x*.5,tile.y)).rgb;
-        vec3 current=texture(fluidFrames,vec2(.5+tile.x*.5,tile.y)).rgb;
-        blocks.rgb*=current/max(reference,vec3(1.0/255));
+        vec4 reference=texture(fluidFrames,vec2(tile.x*.5,tile.y));
+        vec4 current=texture(fluidFrames,vec2(.5+tile.x*.5,tile.y));
+        if(field.g>.95) {
+            blocks.rgb*=current.rgb/max(reference.rgb,vec3(1.0/255));
+        } else if(tile.y >= 1.0-field.g*(255.0/200.0)-.002) {
+            // Invert the reference alpha blend, keeping the shaded wall
+            // stationary. Blue is nearly constant in the water atlas, so
+            // it provides a local light estimate even across AO gradients.
+            float light=clamp(blocks.b/max(.01,reference.b*reference.a+.42*(1.-reference.a)),0.,1.);
+            vec3 wall=max(vec3(0.),blocks.rgb-light*reference.rgb*reference.a)/max(.01,1.-reference.a);
+            blocks.rgb+=light*(current.rgb*current.a-reference.rgb*reference.a)
+                        +wall*(reference.a-current.a);
+        }
     }
     color=color*(1.0-blocks.a)+blocks.rgb;
     if(inAtlas && environment==0 && waterEnabled>.5) color=reflectWater(color,p,atlas);

@@ -787,6 +787,22 @@ class Entity:
         except (IndexError, AttributeError, TypeError, ValueError):
             return False
 
+    def has_clear_view(self, start, end):
+        # Test actual collision boxes, including slabs, along the sight ray.
+        from src.server.entities.projectile import Projectile
+
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        for x in range(math.floor(min(start[0], end[0])),
+                       math.floor(max(start[0], end[0])) + 1):
+            for y in range(math.floor(min(start[1], end[1])),
+                           math.floor(max(start[1], end[1])) + 1):
+                for box in self._get_collision_boxes(x, y, getattr(self, "z", 0)):
+                    hit = Projectile._segment_aabb_hit(
+                        *start, dx, dy, box.min_x, box.min_y, box.max_x, box.max_y)
+                    if hit is not None and 1e-6 < hit[0] < 1.0 - 1e-6:
+                        return False
+        return True
+
     def _get_collision_boxes(self, x: int, y: int, z: int = 0):
         try:
             block = self.world.get_block(x, y, z)
@@ -1008,6 +1024,16 @@ class Entity:
     def get_ground_jump_factor(self) -> float:
         block = self.get_ground_block()
         return float(getattr(block, "jump_factor", 1.0)) if block is not None else 1.0
+
+    def _can_leave_fluid(self, x, y):
+        if self._check_collision_at(x, y):
+            return False
+        layer = getattr(self, "z", 0)
+        for bx in range(math.floor(x + 1e-7), math.ceil(x + self.width - 1e-7)):
+            for by in range(math.floor(y), math.ceil(y + self.height)):
+                if getattr(self._get_block_at(bx, by, layer), "is_fluid", False):
+                    return False
+        return True
 
     def _check_collision_at(self, x: float, y: float) -> bool:
         min_x = math.floor(x) - 1
@@ -1594,6 +1620,7 @@ class Entity:
         if self.on_ground:
             self.flying = False
 
+        previous_y = self.y
         on_climbable = self._handle_on_climbable()
         self.collision_check(steps=4)
         if self.on_ground:
@@ -1601,6 +1628,15 @@ class Entity:
         if on_climbable and self.horizontal_collision and not self.sneaking:
             self.motion.y = max(0.2, self.motion.y)
         self.call_inside_block_hooks()
+        # Java 1.10 magma block damage.
+        # if self.on_ground and not self.sneaking and self.receives_damage and hasattr(self.world, "server"):
+        #     ground = self._get_block_at(self.x + self.width / 2, self.y - 0.05, getattr(self, "z", 0))
+        #     if getattr(ground, "block_id", None) == "magma_block":
+        #         from src.server.damange_type import HOT_FLOOR
+
+        #         boots = getattr(self, "equipment", {}).get("feet")
+        #         if not boots or not boots.get_enchantment_level("frost_walker"):
+        #             self.apply_damage(1, HOT_FLOOR)
 
         if self.in_fluid and not self.flying:
             self.motion.y *= float(
@@ -1613,6 +1649,12 @@ class Entity:
             self.motion.y -= float(
                 getattr(self._active_fluid_block, "entity_gravity", 0.02)
             )
+            # EntityLivingBase.moveEntityWithHeading probes from the pre-move
+            # height, after drag. A submerged or obstructed box cannot vault.
+            if self.horizontal_collision and self.entity_id == "player":
+                probe_y = previous_y + self.motion.y + 0.6
+                if self._can_leave_fluid(self.x + self.motion.x, probe_y):
+                    self.motion.y = 0.3
         else:
             if not self.flying:
                 self.handle_gravity()
@@ -1653,6 +1695,9 @@ class Entity:
             submerged = block.block_id == "water" and eyes < y + block.fluid_height_ratio()
         if not submerged:
             self.air_supply = self.MAX_AIR_SUPPLY
+        # Java 1.13 bubble column air supply.
+        # elif getattr(block, "bubble_direction", 0):
+        #     self.air_supply = min(self.MAX_AIR_SUPPLY, self.air_supply + 4)
         elif not (
             getattr(getattr(self, "gamemode", None), "name_id", "") in {"creative", "spectator"}
             or self.has_status_effect("water_breathing")
@@ -1997,12 +2042,16 @@ class Entity:
     ) -> None:
         sound = self.get_hurt_sound(damage_type, actual_damage)
         server = getattr(self.world, "server", None)
-        if sound and server is not None:
-            server.broadcast_sound(sound, self.x, self.y, getattr(self, "z", 0), world=self.world)
+        if sound and not self.silent and server is not None:
+            server.broadcast_sound(sound, self.x, self.y, getattr(self, "z", 0), world=self.world,
+                                   **self._sound_options())
         ai = getattr(self, "ai", None)
         notifier = getattr(ai, "on_hurt", None)
         if callable(notifier) and self.health > 0:
             notifier(source)
+
+    def _sound_options(self):
+        return {}
 
     def get_hurt_sound(
         self, damage_type: type[DamageType], actual_damage: float
@@ -2091,7 +2140,8 @@ class Entity:
         server = getattr(self.world, "server", None)
         death_sound = self.get_sound("death")
         if death_sound and not self.silent and server is not None:
-            server.broadcast_sound(death_sound, self.x, self.y, getattr(self, "z", 0), world=self.world)
+            server.broadcast_sound(death_sound, self.x, self.y, getattr(self, "z", 0), world=self.world,
+                                   **self._sound_options())
         self.spawn_death_particles()
         if self.entity_id != "player" and game_rule_enabled(self.world, "doMobLoot"):
             self.spawn_drops()

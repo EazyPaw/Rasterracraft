@@ -4,10 +4,20 @@ import pygame
 from .lighting import block_at
 
 
-def eligible(world, x, y):
+# Green channel of wetTexture. Keep the wall and the depth of the
+# water surface distinguishable without a second full-resolution layer.
+WALLS = {"prismarine", "prismarine_bricks", "dark_prismarine", "sea_lantern", "gold_block", "wet_sponge"}
+
+
+def water_mask(world, x, y):
     if x is None or y is None:
-        return False
+        return 0
     front, back = block_at(world,x,y), block_at(world,x,y,1)
+    if front is not None and front.block_id == "water" and back is not None and back.block_id in WALLS:
+        if front.get_texture_path() != "blocks.water_still":
+            return 0
+        # Encode the covered fraction, reserving 255 for plain water.
+        return round(200 * front.fluid_height_ratio())
     water = [b for b in (front,back) if b is not None and b.block_id != "air"]
     if not water or any(b.block_id != "water" for b in water):
         return False
@@ -18,7 +28,11 @@ def eligible(world, x, y):
             left,right = block.get_surface_edge_ratios()
             if abs(left-right) > .001:
                 return False
-    return True
+    return 255
+
+
+def eligible(world, x, y):
+    return bool(water_mask(world, x, y))
 
 
 class WaterAnimation:

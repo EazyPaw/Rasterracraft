@@ -466,6 +466,8 @@ def _handle_particle(packet: dict, client: "Client") -> None:
 @CLIENT_PACKET_DISPATCHER.handler("SoundEffect")
 def _handle_sound_effect(packet: dict, client: "Client") -> None:
     sound_id = packet.get("sound_id", "")
+    if sound_id == "mob.guardian.curse" and packet.get("elder_appearance"):
+        client.client_world.elder_appearance_start = time.perf_counter()
     volume = float(packet.get("volume", 1.0))
     sound_options = {"pitch": float(packet["pitch"])} if "pitch" in packet else {}
     if packet.get("global", False):

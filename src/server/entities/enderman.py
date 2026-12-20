@@ -173,21 +173,6 @@ class Enderman(Entity):
         self.carried_block = (dict(block) if isinstance(block, dict)
                               and block.get("id") in self.CARRIABLE_BLOCKS else None)
 
-    def has_clear_view(self, start, end):
-        # Test actual collision boxes, including slabs, along the sight ray.
-        from src.server.entities.projectile import Projectile
-
-        dx, dy = end[0] - start[0], end[1] - start[1]
-        for x in range(math.floor(min(start[0], end[0])),
-                       math.floor(max(start[0], end[0])) + 1):
-            for y in range(math.floor(min(start[1], end[1])),
-                           math.floor(max(start[1], end[1])) + 1):
-                for box in self._get_collision_boxes(x, y, self.z):
-                    hit = Projectile._segment_aabb_hit(
-                        *start, dx, dy, box.min_x, box.min_y, box.max_x, box.max_y)
-                    if hit is not None and 1e-6 < hit[0] < 1.0 - 1e-6:
-                        return False
-        return True
 
     def is_stared_at_by(self, player):
         if getattr(player, "entity_id", "") != "player" or int(getattr(player, "z", 0)) != self.z:

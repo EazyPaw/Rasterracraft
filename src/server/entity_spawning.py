@@ -205,6 +205,85 @@ def _random_spawn_height(world, x):
     return random.randrange(max(1, ceiling))
 
 
+def tick_aquatic_spawning(world, players):
+    """One shared population per stretch of loaded water, even with multiple viewers."""
+    planner = getattr(world, "monuments", None)
+    if not planner or not planner.oceans:
+        return
+    if getattr(world.server, "server_ticks", 0) % 20:
+        return
+    from src.server.entities.aquatic import Guardian, Swimmer
+
+    swimmers = [e for e in tuple(world.entities.values()) if isinstance(e, Swimmer)]
+    for mob in swimmers:
+        if isinstance(mob, Guardian) and peaceful(world):
+            world.remove_entity(mob)
+        elif (
+            players
+            and not mob.persistence_required
+            and not getattr(mob, "name", None)
+            and all(_distance_squared(mob.x, mob.y, p) > 128**2 for p in players)
+        ):
+            world.remove_entity(mob)
+    if not players or world.disable_mob_generation or not game_rule_enabled(world, "doMobSpawning"):
+        return
+    chunks = {
+        rx
+        for p in players
+        for rx in range(math.floor(p.x / 16) - 5, math.floor(p.x / 16) + 6)
+        if world.is_chunk_loaded(rx)
+    }
+    for rx in sorted(chunks):
+        x = 16 * rx + random.randrange(16)
+        plan = planner.plan(rx // 32)
+        if plan and plan[0] <= x < plan[0] + planner.width:
+            left, base = plan
+            if (
+                peaceful(world)
+                or sum(e.entity_id == "guardian" and left - 8 <= e.x <= left + 65 for e in swimmers)
+                >= 6
+            ):
+                continue
+            # Old saves can contain unmodified ocean at a planned position.
+            if world.get_block(x, base, 0).block_id != "prismarine":
+                continue
+            kind, y, count = "guardian", random.randint(base + 2, base + 21), 1
+        else:
+            if (
+                random.randrange(5)
+                or sum(abs(e.x - x) < 48 and not isinstance(e, Guardian) for e in swimmers) >= 10
+            ):
+                continue
+            biome = world.generator.get_column_biome(x)
+            if "ocean" not in biome and "river" not in biome:
+                continue
+            floor, ceiling = world.generator.get_surface_height(x), world.generator.sea_level
+            if floor + 4 >= ceiling:
+                continue
+            y = random.randint(floor + 2, ceiling - 2)
+            kind, count = "squid", 1
+            # Java 1.13 fish entity spawning.
+            # kinds = ["squid", "salmon"]
+            # if "ocean" in biome:
+            #     kinds.extend(["cod", "cod"])
+            # if "warm" in biome:
+            #     kinds.extend(["tropical_fish", "tropical_fish", "pufferfish"])
+            # kind = random.choice(kinds)
+            # count = 1 if kind in ("squid", "pufferfish") else random.randint(2, 4)
+        for offset in range(count):
+            sx = x + offset
+            if (
+                not world.is_chunk_loaded(sx // 16)
+                or world.get_block(sx, y, 0).block_id != "water"
+                or any(_distance_squared(sx, y, p) < 12**2 for p in players)
+                or any(abs(e.x - sx) < 0.9 and abs(e.y - y) < 0.9 for e in swimmers)
+            ):
+                continue
+            mob = create_entity(kind, sx, y, world)
+            world.spawn_entity(mob)
+            swimmers.append(mob)
+
+
 def tick_monster_spawning(world):
     """SpawnerAnimals, projected from X/Z chunks onto the game's X axis.
 
@@ -214,6 +293,7 @@ def tick_monster_spawning(world):
     if world.id_name not in {"overworld", "end"}:
         return
     players = _spawn_players(world)
+    tick_aquatic_spawning(world, players)
     tick_monster_despawning(world, players)
     if (not players or getattr(world, "disable_mob_generation", False)
             or peaceful(world) or not game_rule_enabled(world, "doMobSpawning")):

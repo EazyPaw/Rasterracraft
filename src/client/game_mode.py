@@ -382,7 +382,7 @@ class CreativeMode(GameMode):
         render = self.player.client.render
         render.get_hovered_block_position()
         self.player.choosing_block = getattr(render, "hovered_block", None)
-        if self.player.choosing_block is None or isinstance(self.player.choosing_block, AIR):
+        if self.player.choosing_block is None or isinstance(self.player.choosing_block, (AIR, WATER)):
             reset = getattr(self, "reset_breaking", None)
             if callable(reset):
                 reset(notify_server=True)
@@ -487,12 +487,14 @@ class SurvivalMode(GameMode):
             block, "preferred_tool", None
         ):
             speed = max(0.0, float(getattr(material, "mining_speed", 1.0)))
+            speed += self.player.get_attribute_value("mining_efficiency")
+        speed *= self.player.get_attribute_value("block_break_speed")
         inside_block = bool(
             self.player._check_collision_at(self.player.x, self.player.y)
         )
         if not inside_block:
             if self.player.in_fluid:
-                speed /= 5.0
+                speed *= self.player.get_attribute_value("submerged_mining_speed")
             if not self.player.on_ground:
                 speed /= 5.0
         divisor = 30.0 if block.can_harvest(material) else 100.0

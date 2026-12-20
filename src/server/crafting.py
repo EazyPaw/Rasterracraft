@@ -77,6 +77,12 @@ MINECRAFT_1_8_RECIPES = (
         "pattern": ["WWW", "PPP"],
         "result": {"item": "minecraft:bed"},
     },
+    {
+        "type": "minecraft:crafting_shaped",
+        "key": {"S": {"item": "prismarine_shard"}, "I": {"item": "ink_sac"}},
+        "pattern": ["SSS", "SIS", "SSS"],
+        "result": {"item": "dark_prismarine"},
+    },
 )
 
 
@@ -133,8 +139,10 @@ def _trim(grid: list[list[ItemStack | None]]) -> list[list[ItemStack | None]]:
 def load_recipes() -> tuple[dict, ...]:
     recipes = list(MINECRAFT_1_8_RECIPES)
     for path in RECIPES_ROOT.glob("*.json"):
-        if path.stem in {"nether_brick_fence", "brewing_stand"}:
+        if path.stem in {"nether_brick_fence", "brewing_stand", "dark_prismarine"}:
             continue  # Use 1.8's specific block ingredients.
+        if path.stem in {"magma_block", "black_dye", "black_dye_from_wither_rose"}:
+            continue  # These outputs were introduced after 1.8.
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):

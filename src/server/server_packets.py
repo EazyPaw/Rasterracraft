@@ -263,7 +263,7 @@ def _validate_block_selection(packet, player, position, *, allow_air=False):
     if picked is None:
         return None
     block, layer = picked
-    if layer != z or (block.block_id == "air" and not allow_air):
+    if layer != z or (block.block_id in ("air", "water") and not allow_air):
         return None
     return block_placement_context(block, position, player, cursor, fore_place)
 
@@ -301,7 +301,7 @@ def _process_right_click(packet: dict, player: Player) -> None:
             if context is None:
                 return
             target = world.get_block(x, y, z)
-            target_is_air = getattr(target, "block_id", "air") == "air"
+            target_is_air = getattr(target, "block_id", "air") in ("air", "water")
 
             # AIR 坐标是方块物品的放置目标，而不是可交互方块。它的最终
             # 距离会在 Player.place_block_item 中按放置位置再次校验。

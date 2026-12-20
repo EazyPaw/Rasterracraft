@@ -615,6 +615,8 @@ class FluidBlock(Block):
 
 @register_block
 class WATER(FluidBlock):
+    # Java 1.13 bubble columns are disabled.
+    # bubble_direction = 0
     block_id = "water"
     name = "tile.water.name"
     _texture_path = "blocks.water_still"
@@ -625,6 +627,19 @@ class WATER(FluidBlock):
     horizontal_flow_range = 4
     flowing_sound = "liquid.water"
     source_sound = "liquid.water"
+
+    # def on_entity_inside(self, entity):
+    #     if not self.bubble_direction or not self.is_source:
+    #         return
+    #     loc = self.location
+    #     open_top = loc.world.get_block(loc.x, loc.y + 1, loc.z).block_id == "air"
+    #     velocity = entity.motion.y
+    #     if self.bubble_direction < 0:
+    #         entity.motion.y = max(-0.9 if open_top else -0.3, velocity - 0.03)
+    #     else:
+    #         entity.motion.y = min(1.8, velocity + 0.1) if open_top else min(0.7, velocity + 0.06)
+    #     if not open_top and hasattr(entity, "fall_distance"):
+    #         entity.fall_distance = 0.0
 
     def place_at(self, location):
         if getattr(getattr(location.world, "attribute", None), "ENVIRONMENT", 0) == -1:

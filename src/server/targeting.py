@@ -28,12 +28,12 @@ def pick_hovered_block(world, cursor, fore_place=False):
             return foreground, 0
         if background.solid and contains(background):
             return background, 1
-        if foreground.block_id == "air" or contains(foreground):
+        if foreground.block_id in ("air", "water") or contains(foreground):
             return foreground, 0
     else:
         if contains(foreground):
             return foreground, 0
-        if background.block_id == "air" or contains(background):
+        if background.block_id in ("air", "water") or contains(background):
             return background, 1
     return None
 

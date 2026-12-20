@@ -254,6 +254,7 @@ class ResourcesManager:
                 logging.warning(f"Texture file not found: '{full_path}'")
                 self.textures[ckey] = self.missing_texture
                 return self.missing_texture
+
             if os.path.exists(meta_path):
                 with open(meta_path, "r", encoding="utf-8") as f:
                     meta: dict = json.load(f)
@@ -591,6 +592,7 @@ class ResourcesManager:
         channel_id: int | None = None,
         priority: int | None = None,
         pitch: float = 1.0,
+        pitch_sweep: tuple[float, float, float, float] | None = None,
     ):
         """
         播放音效。
@@ -656,7 +658,16 @@ class ResourcesManager:
                     if full_path not in self.sound_objects:
                         self.sound_objects[full_path] = pygame.mixer.Sound(full_path)
                     sound_obj = self.sound_objects[full_path]
-                    if pitch != 1.0:
+                    if pitch_sweep is not None:
+                        # Integrate linear pitch into the sample offset. Each finite
+                        # attack owns a separate Sound, even on a reused channel.
+                        low, high, duration, progress = pitch_sweep
+                        samples = pygame.sndarray.array(sound_obj)
+                        length = int(pygame.mixer.get_init()[0] * duration)
+                        t = np.arange(int(progress*length), length+1) / length
+                        offsets = length * (low*t + .5*(high-low)*t*t)
+                        sound_obj = pygame.sndarray.make_sound(samples[offsets.astype(int) % len(samples)])
+                    elif pitch != 1.0:
                         sound_obj = self._sound_with_pitch(sound_obj, pitch)
 
                     if stereo_balance is None:

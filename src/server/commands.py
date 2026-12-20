@@ -384,6 +384,13 @@ class CommandExecutor:
 
         if args[0].lower() == "structure":
             structure_id = args[1].lower().removeprefix("minecraft:")
+            # Java 1.11 /locate monument.
+            # if structure_id in {"monument", "ocean_monument"}:
+            #     location = world.monuments.locate(origin_x, max_radius)
+            #     if location is None:
+            #         raise ValueError("Could not locate an ocean monument in this world")
+            #     x, y = location
+            #     return f"The nearest monument is at ({x}, {y}), {abs(x - origin_x)} blocks away"
             if structure_id in {"stronghold", "end_stronghold"}:
                 location = world.stronghold_generator.locate(origin_x, max_radius)
                 if location is None:

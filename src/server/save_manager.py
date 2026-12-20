@@ -514,6 +514,13 @@ def _make_block(payload: str | dict[str, Any], world, x: int, y: int, z: int):
     else:
         block_id = payload.get("id", "air")
         nbt = payload.get("nbt")
+    # Upgrade the retired aquatic vegetation without leaving holes in oceans.
+    if block_id in ("kelp", "seagrass"):
+        block_id, nbt = "water", None
+    elif block_id == "dried_kelp_block":
+        block_id, nbt = "air", None
+    if block_id == "water" and isinstance(nbt, dict) and "bubble_direction" in nbt:
+        nbt = {key: value for key, value in nbt.items() if key != "bubble_direction"}
     block = get_block_by_id(block_id)
     if nbt:
         block.write_nbt(nbt)

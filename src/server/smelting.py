@@ -133,7 +133,6 @@ def get_fuel_burn_time(stack: ItemStack | None) -> int:
     explicit = {
         "lava_bucket": 20_000,
         "coal_block": 16_000,
-        "dried_kelp_block": 4_000,
         "blaze_rod": 2_400,
         "coal": 1_600,
         "charcoal": 1_600,

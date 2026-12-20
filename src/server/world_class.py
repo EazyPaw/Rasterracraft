@@ -254,6 +254,8 @@ class World:
         self.stronghold_generator = StrongholdGenerator(
             self.generator, attribute.MAX_BUILD_HEIGHT,
             enabled=self.generate_structures and id_name == "overworld")
+        from src.server.generator.monument import OceanMonuments
+        self.monuments = OceanMonuments(self.generator, self.generate_structures and id_name == "overworld")
         self.end_fight = None
         if attribute.ENVIRONMENT == 1:
             from src.server.generator.end import EndStructures
@@ -270,6 +272,8 @@ class World:
         # 避免重力/流体连锁时反复重算并发送相同的大型光照包。
         self._pending_light_recalc_chunks: set[int] = set()
         self._light_recalc_lock = threading.RLock()
+        # Java 1.13 bubble columns are disabled.
+        # self._bubble_ticks = {}
         self._scheduled_fluid_ticks: set[tuple[int, int, int]] = set()
         self._fluid_lock = threading.RLock()
         # Explosions can change thousands of cells in one server tick. While an
@@ -611,6 +615,8 @@ class World:
     ):
         x, y, z = decide_x_or_loc(x_loc, y, z)
         x, y, z = int(x), int(y), int(z)
+        # self._schedule_column(x, y, z)
+        # self._schedule_column(x, y + 1, z)
         for nx, ny, nz in (
             (x, y, z),
             (x + 1, y, z),
@@ -635,10 +641,57 @@ class World:
                 for z in range(chunk.region_array.shape[2]):
                     if isinstance(chunk.region_array[local_x, y, z], FluidBlock):
                         self.schedule_fluid_tick(world_x, y, z)
+                        # if y and (getattr(chunk.region_array[local_x, y, z], "bubble_direction", 0)
+                        #           or chunk.region_array[local_x, y-1, z].block_id in ("soul_sand", "magma_block")
+                        #           or getattr(chunk.region_array[local_x, y-1, z], "bubble_direction", 0)):
+                        #     self._schedule_column(world_x, y, z)
 
     def schedule_chunk_and_boundary_fluids(self, rx: int):
         for chunk_rx in (rx - 1, rx, rx + 1):
             self.schedule_chunk_fluids(chunk_rx)
+
+    # def _column_direction(self, x, y, z):
+    #     base = self.get_block(x, y - 1, z)
+    #     if base.block_id == "soul_sand":
+    #         return 1, 20
+    #     if base.block_id == "magma_block":
+    #         return -1, 20
+    #     return getattr(base, "bubble_direction", 0), 5
+
+    # def _schedule_column(self, x, y, z):
+    #     water = self.get_block(x, y, z)
+    #     pos = (x, y, z)
+    #     if water.block_id == "water" and water.is_source:
+    #         direction, delay = self._column_direction(x, y, z)
+    #         if direction != water.bubble_direction:
+    #             due = getattr(self.server, "server_ticks", 0) + delay
+    #             with self._fluid_lock:
+    #                 self._bubble_ticks.setdefault(pos, due)
+    #             return
+    #     if self._bubble_ticks:
+    #         with self._fluid_lock:
+    #             self._bubble_ticks.pop(pos, None)
+
+    # def _tick_columns(self):
+    #     now = getattr(self.server, "server_ticks", 0)
+    #     with self._fluid_lock:
+    #         ready = [pos for pos, due in self._bubble_ticks.items() if due <= now]
+    #         for pos in ready:
+    #             del self._bubble_ticks[pos]
+    #     for pos in sorted(ready):
+    #         x, y, z = pos
+    #         direction, _ = self._column_direction(x, y, z)
+    #         # Write through set_block so observers, chunk palettes, light
+    #         # caches and subsequent fluid ticks see the same water state.
+    #         while self.is_position_loaded(x, y, z):
+    #             water = self.get_block(x, y, z)
+    #             if water.block_id != "water" or not water.is_source:
+    #                 break
+    #             if water.bubble_direction == direction:
+    #                 break
+    #             water.bubble_direction = direction
+    #             self.set_block(water, x, y, z, block_update=False)
+    #             y += 1
 
     def tick_fluids(self, max_updates: int = 4096):
         from src.server.blocks.fluids import FluidBlock
@@ -646,6 +699,8 @@ class World:
         if self.structure_build_mode:
             return
 
+        # if self._bubble_ticks:
+        #     self._tick_columns()
         with self._fluid_lock:
             if not self._scheduled_fluid_ticks:
                 return
@@ -896,6 +951,7 @@ class World:
                 entity.health, entity.hurt_time > 0,
                 entity.attack_animation_ticks > 0, entity.fire_ticks > 0,
                 getattr(entity, "swell_state", None),
+                getattr(entity, "beam_active", False),
                 getattr(entity, "powered", None),
                 getattr(entity, "climbing", None),
                 getattr(entity, "teleport_revision", None),
@@ -1298,6 +1354,7 @@ class World:
                     block.location = Location(self, d_x, y, z)
         self.structure_generator.apply_chunk(self, rx, chunk)
         self.stronghold_generator.apply_chunk(self, rx, chunk)
+        elder_positions = self.monuments.apply_chunk(self, rx, chunk)
         new_chunk = Chunk(rx, chunk, biome_array)
         # 第二阶段（临界区）：写入 regions 字典并做跨区块光照计算
         # 光照计算需要读取相邻区块，因此需要串行化以保证一致性
@@ -1318,6 +1375,12 @@ class World:
             if isinstance(self.structure_generator, VillageGenerator):
                 villages = tuple(self.structure_generator.plans_for_chunk(rx))
             spawn_animals_for_chunk(self, rx, villages=villages)
+            if elder_positions and not self.disable_mob_generation:
+                from src.server.entities.aquatic import ElderGuardian
+                from src.server.mob_rules import peaceful
+                if not peaceful(self):
+                    for x, y in elder_positions:
+                        self.spawn_entity(ElderGuardian(x, y, self))
             return changed
 
     def _initialize_chunk_blocks(self, chunk: Chunk) -> None:
@@ -1405,9 +1468,7 @@ class World:
             for player in self.server.players:
                 if player.world is self and player.is_loading_position(x, y, z):
                     self.server.send_client_socket(player, location, "BreakBlock")
-        self.set_block(
-            AIR(), x, y, z, send_packet=False, block_update=block_update
-        )
+        self.set_block(AIR(), x, y, z, send_packet=False, block_update=block_update)
         return experience
 
     def is_chunk_loaded(self, x):
@@ -1711,6 +1772,9 @@ class World:
             for position in changed:
                 fluid_boundary.update(self._neighbor_positions(*position))
             fluid_boundary.difference_update(changed)
+            # for x, y, z in changed:
+            #     if (x, y+1, z) in fluid_boundary:
+            #         self._schedule_column(x, y+1, z)
             with self._fluid_lock:
                 self._scheduled_fluid_ticks.update(
                     position
