@@ -5,6 +5,23 @@ import math
 import os
 from pathlib import Path
 import tempfile
+from typing import NamedTuple
+
+
+class RenderBudget(NamedTuple):
+    sky_divisor: int
+    shaft_divisor: int
+    shaft_samples: int
+    bloom_divisor: int
+    bloom_levels: int
+    detail: int
+
+
+BUDGETS = {
+    "performance": RenderBudget(4, 8, 12, 6, 3, 0),
+    "high": RenderBudget(3, 6, 24, 4, 4, 1),
+    "ultra": RenderBudget(2, 4, 48, 2, 5, 2),
+}
 
 
 PRESETS = {
@@ -16,9 +33,15 @@ PRESETS = {
 DEFAULTS = {
     "quality": "ultra",
     "bloom": 0.75,
+    "screen_bloom": True,
+    "bloom_threshold": 0.75,
+    "silver_rim": True,
     "shadows": 0.70,
     "parallax": 1.0,
     "volumetric_light": True,
+    "shaft_strength": 0.75,
+    "bloom_radius": 1.0,
+    "caustics": True,
     "water_reflections": True,
     "vignette": 0.12,
     "world_seed": None,
@@ -44,6 +67,7 @@ DEFAULTS = {
 }
 
 NUMERIC_RANGES = {
+    "bloom_threshold": (.4,1), "shaft_strength": (0,1.5), "bloom_radius": (.5,2),
     "bloom": (0,1), "shadows": (0,1), "parallax": (0,2), "vignette": (0,1), "rim_width": (0,4),
     "scenery_brightness": (0,1.5), "scenery_twilight_brightness": (0,1),
     "saturation": (0,2), "contrast": (.5,1.5), "exposure": (-2,2),
@@ -74,7 +98,7 @@ def read(path):
         raise ValueError("shaft_style must be smooth or voxel")
     for key in NUMERIC_RANGES:
         values[key] = numeric_value(key, values[key])
-    for key in ("volumetric_light", "water_reflections", "scenery_enabled", "bloom_texture_color",
+    for key in ("screen_bloom", "silver_rim", "caustics", "volumetric_light", "water_reflections", "scenery_enabled", "bloom_texture_color",
                 "rain_water_reflections", "player_occlusion", "storm_effects", "rainbow"):
         if type(values[key]) is not bool:
             raise ValueError(f"{key} must be true or false")

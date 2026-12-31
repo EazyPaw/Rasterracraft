@@ -194,7 +194,7 @@ class BlockRenderMixin:
         return result
 
     def _get_block_section_version_key(
-        self, section_x: int
+        self, section_x: int, section_y: int | None = None
     ) -> tuple[tuple[int, int], ...]:
         section_w = self.BLOCK_SECTION_WIDTH
         x0 = section_x * section_w
@@ -203,22 +203,26 @@ class BlockRenderMixin:
         last_rx = (x1 + 1) // 16
         versions = getattr(self.client_world, "_render_chunk_versions", {})
         revision = getattr(getattr(self, "extensions", None), "material_revision", 0)
+        world = self.client_world
+        if (section_y is not None and hasattr(world, "_render_full_versions")
+                and section_w == world.RENDER_SECTION_WIDTH
+                and self.BLOCK_SECTION_HEIGHT == world.RENDER_SECTION_HEIGHT):
+            section = section_x, section_y
+            return tuple((rx, world._render_section_versions.get(rx, {}).get(
+                section, world._render_full_versions.get(rx, 0)))
+                for rx in range(first_rx, last_rx + 1)) + (("materials", revision),)
         return tuple((rx, versions.get(rx, 0)) for rx in range(first_rx, last_rx + 1)) + (("materials", revision),)
 
     def _section_lighting(self, sx, sy, lighting):
-        # A compact block-light update changes neither geometry nor skylight.
-        # Include exactly the light samples used by this section and its AO rim.
-        world = self.client_world
-        dynamic = getattr(world, "_dynamic_light_chunks", None)
-        if not dynamic:
+        # GPU consumers shade albedo using the current light map. For a
+        # software bake include light changes inside this AO footprint.
+        updates = getattr(self.client_world, "_render_light_versions", None)
+        if not updates or lighting == ("deferred",):
             return lighting
-        width, height = self.BLOCK_SECTION_WIDTH, self.BLOCK_SECTION_HEIGHT
-        x0, x1 = sx * width - 1, (sx + 1) * width + 1
-        y0, y1 = max(0, sy * height - 1), (sy + 1) * height + 1
-        samples = tuple((rx, world.block_light_map[rx][max(0, x0-rx*16):x1-rx*16, y0:y1].tobytes())
-                        for rx in range(x0 // 16, (x1-1) // 16 + 1)
-                        if rx in dynamic and rx in world.block_light_map)
-        return (lighting, samples) if samples else lighting
+        w = self.BLOCK_SECTION_WIDTH
+        changes = tuple(updates.get(rx, {}).get((sx, sy), 0)
+                        for rx in range((sx*w-1)//16, ((sx+1)*w)//16+1))
+        return (lighting, changes) if any(changes) else lighting
 
     def _block_section_has_geometry(self, section_x, section_y, version_key):
         key = (section_x, section_y, version_key)
@@ -512,7 +516,7 @@ class BlockRenderMixin:
         y_start: int,
         y_end: int,
         sky_light_weight: float,
-        sky_color: tuple[int, int, int],
+        sky_color: tuple[int, int, int] | None,
         *,
         debug: bool = False,
         changed_cells=None,
@@ -919,7 +923,7 @@ class BlockRenderMixin:
             y0,
             y1,
             sky_light_weight,
-            sky_color,
+            None if lighting_key == ("deferred",) else sky_color,
             debug=False,
             changed_cells=changed_cells,
             corner_cache=corner_cache,
@@ -968,10 +972,12 @@ class BlockRenderMixin:
         sky_light_weight: float,
         sky_color: tuple[int, int, int],
         lighting_key: tuple,
-    ) -> None:
+    ) -> bool:
         budget = self.MAX_BLOCK_SECTION_PREFETCH_PER_FRAME
+        if lighting_key == ("deferred",):
+            budget = min(budget, 1)
         if budget <= 0:
-            return
+            return False
 
         candidates: list[tuple[int, int]] = []
         if dx > 0.01:
@@ -996,7 +1002,7 @@ class BlockRenderMixin:
                 continue
             seen.add(candidate)
 
-            version_key = self._get_block_section_version_key(section_x)
+            version_key = self._get_block_section_version_key(section_x, section_y)
             if not self._block_section_has_geometry(section_x, section_y, version_key):
                 continue
             if self._block_section_requires_direct_draw(
@@ -1031,7 +1037,8 @@ class BlockRenderMixin:
             )
             built += 1
             if built >= budget:
-                return
+                return True
+        return False
 
     def _draw_block_section_cached(self) -> bool:
         if self.debug:
@@ -1061,6 +1068,9 @@ class BlockRenderMixin:
             self._get_block_section_lighting_state(sky_light_weight, sky_color)
         )
 
+        if sky_state.get("defer_block_light"):
+            lighting_key = ("deferred",)
+
         x_blocks = _math.ceil(width / block_size)
         y_blocks = _math.ceil(height / block_size)
         x_start = int(cam_x - x_blocks // 2 - 1)
@@ -1079,12 +1089,31 @@ class BlockRenderMixin:
         velocity_x = 0.0 if last_cam is None else cam_x - last_cam[0]
         velocity_y = 0.0 if last_cam is None else cam_y - last_cam[1]
         self._last_block_cache_cam = (cam_x, cam_y)
+        extensions = getattr(self, "extensions", None)
+        # Only an exclusive section consumer may short-circuit traversal.
+        # Animations, direct drawing and multi-mod hooks keep normal dispatch.
+        if (extensions is not None and extensions._stages.get("block_batch")
+                and all(len(extensions._stages[name]) == 1 for name in
+                        ("block_section", "block_animation", "block_precompose", "block_texture"))):
+            key = (id(self.client_world), self.client_world._render_revision,
+                   extensions.material_revision, block_size, lighting_key,
+                   sx_start, sx_end, sy_start, sy_end)
+            if extensions.run("block_batch", self, key):
+                # Warm the next strip incrementally on cache hits as well.
+                lookahead = (key, velocity_x > .01, velocity_x < -.01, velocity_y > .01, velocity_y < -.01)
+                if getattr(self, "_prefetched_batch", None) != lookahead:
+                    more = self._prefetch_block_sections(
+                        sx_start, sx_end, sy_start, sy_end, velocity_x, velocity_y,
+                        sky_light_weight, sky_color, lighting_key)
+                    if not more:
+                        self._prefetched_batch = lookahead
+                return True
         visible_start = perf_counter_ns()
 
         for section_x in range(sx_start, sx_end + 1):
             x0 = section_x * section_w
-            version_key = self._get_block_section_version_key(section_x)
             for section_y in range(sy_start, sy_end + 1):
+                version_key = self._get_block_section_version_key(section_x, section_y)
                 if not self._block_section_has_geometry(section_x, section_y, version_key):
                     continue
                 y0 = section_y * section_h
@@ -1388,6 +1417,8 @@ class BlockRenderMixin:
         self, x, y, z, block, is_solid, get_light, get_sky, get_block_l, sky_color, ao_mul
     ):
         # ---- 1. 四角总光照（四点平均平滑） ----
+        if sky_color is None and z == 0:
+            return ((255, 255, 255),)*4
         center = get_light(x, y)
         tl = (
             get_light(x - 1, y) + get_light(x - 1, y + 1) + get_light(x, y + 1) + center
@@ -1500,6 +1531,10 @@ class BlockRenderMixin:
             )
             ao_br = max(0.2, 1.0 - s_br * ao_mul)
 
+        # Defer light to the compositor, retaining static geometry AO.
+        if sky_color is None:
+            return tuple((round(255*ao),)*3 for ao in (ao_tl, ao_tr, ao_bl, ao_br))
+
         # Emissive foreground surfaces must not inherit dark seams from
         # neighboring opaque cells in the shared two-dimensional light map.
         emission = min(1.0, float(getattr(block, "light_source", 0)) / 15.0)
@@ -1607,17 +1642,17 @@ class BlockRenderMixin:
             return
 
         extensions = getattr(self, "extensions", None)
-        if extensions is not None:
+        if extensions is not None and texture_override is None:
             material = extensions.run("block_texture", self, block, tex, x, y, z)
             if material is not None:
                 tex = material
 
         tex_h = tex.get_height()
 
-        if block.block_id == "end_portal":
-            # TileEntityEndPortalRenderer disables lighting. Keep the layered
-            # stars visible without creating a tinted copy of every frame.
-            screen.blit(tex, (sx, sy))
+        if block.block_id == "end_portal" or (sky_color is None and z == 0):
+            # Portals are unlit. Deferred front surfaces need only the raw
+            # albedo, including bottom alignment for partial-height sprites.
+            screen.blit(tex, (sx, sy + bs - tex_h))
             return
 
         # ---- 7. 光照纹理缓存 ----

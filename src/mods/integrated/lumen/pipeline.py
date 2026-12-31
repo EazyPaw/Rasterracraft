@@ -9,9 +9,9 @@ import pygame
 from src.client.render.extensions import RenderBackendError
 
 from .landscape import Landscape
-from .lighting import VoxelLighting
+from .frame_lighting import FrameLighting
 from .materials import RockMaterials
-from .weather import PixelRain, WeatherMotion, RainRainbow, storm_strength
+from .weather import PixelRain, WeatherMotion, RainRainbow
 from .fluids import WaterAnimation
 from .atmosphere import sky_state
 from .settings import DEFAULTS, PRESETS, NUMERIC_RANGES, numeric_value, read, write
@@ -31,7 +31,7 @@ class Lumen:
             logging.exception("Lumen: invalid preferences; using defaults")
             self.settings = dict(DEFAULTS)
         self.landscape = Landscape()
-        self.lighting = VoxelLighting()
+        self.lighting = FrameLighting()
         self.materials = RockMaterials()
         self.material_render = None
         self.material_seed_key = self.material_seed = None
@@ -104,14 +104,37 @@ class Lumen:
         else:
             render.update_weather()
         render.current_sky_state = sky_state(render)
+        render.current_sky_state["defer_block_light"] = environment == 0 and not render.debug
         self.rainbow_strength = self.rainbow.update(render, pygame.time.get_ticks()/1000)
-        self.gpu.shafts_active = (self.settings["volumetric_light"] and self.settings["bloom"] > 0
-                                  and environment == 0 and storm_strength(render) < .99)
+        self.gpu.shafts_active = (self.settings["volumetric_light"] and self.settings["shaft_strength"] > 0
+                                  and environment == 0 and render.current_sky_state["lumen_weather"] < .99)
         self.gpu.occluders = None
         self.gpu.occluder_rect = pygame.Rect(0, 0, 0, 0)
         self.gpu.foreground.fill((0, 0, 0, 0))
-        self.gpu.sections.clear()
+        self.gpu.batch_hit = False
+        self.gpu.batch_checked = False
+        self.gpu.sections = []
         render._set_draw_surface(self.gpu.foreground)
+        return True
+
+    def block_batch(self, render, batch_key):
+        """Reuse a wholly static visible set until a render dependency changes."""
+        gpu = self.gpu
+        if gpu is None or not self.active:
+            return False
+        previous = gpu.batch_key
+        gpu.batch_checked = True
+        gpu.batch_key = batch_key
+        gpu.batch_hit = False
+        if previous != batch_key or not gpu.static_batch or render.debug:
+            gpu.static_batch = None
+            return False
+        # Section bounds are stored in world space. Reproject from the current
+        # camera to avoid accumulating fractional deltas on long traversals.
+        gpu.batch_hit = True
+        dx, dy = render.trans_world_location((0, 0))
+        gpu.sections = [(surface, (dx+sx, dy+sy), bounds, key)
+                        for surface, sx, sy, bounds, key in gpu.static_batch]
         return True
 
     def block_section(self, render, surface, destination, bounds, key):
@@ -130,8 +153,8 @@ class Lumen:
 
     def block_texture(self, render, block, texture, x, y, z):
         self.material_render = render
-        if self.active and self.gpu is not None and block.block_id == "water":
-            return self.water_animation.texture(render, block, texture, x, y)
+        if self.active and self.gpu is not None and not render.debug and block.block_id in ("water", "sea_lantern", "prismarine"):
+            return self.water_animation.texture(render, block, texture, x, y, z)
         if not self.active or block.block_id != "netherrack":
             return None
         from .scenery_world import resolve_seed
@@ -163,7 +186,7 @@ class Lumen:
             return self.water_animation.animation(render,sx,sy,version,paths,intervals)
 
     def block_precompose(self, render, front, back, size, x, y):
-        if self.active and self.gpu is not None:
+        if self.active and self.gpu is not None and not render.debug:
             return self.water_animation.precompose(render,front,back,size,x,y)
 
     def occluders(self, render):
@@ -210,8 +233,12 @@ class Lumen:
         self.requests.put((action, value))
 
     def _drain_requests(self):
+        pending_values = False
         while not self.requests.empty():
             action, value = self.requests.get_nowait()
+            if action != "value" and pending_values:
+                self.save()
+                pending_values = False
             if action == "quality":
                 self.change_quality(value)
             elif action == "toggle":
@@ -226,9 +253,7 @@ class Lumen:
                 key, number = value
                 if key in NUMERIC_RANGES:
                     self.settings = {**self.settings, key: numeric_value(key, number)}
-                    if key in ("bloom", "shadows", "vignette", "bloom_temperature", "bloom_temperature_strength"):
-                        self.lighting.clear()
-                    self.save()
+                    pending_values = True
             elif action == "shaft_style":
                 self.settings = {**self.settings, "shaft_style": "voxel" if self.settings["shaft_style"] == "smooth" else "smooth"}
                 self.save()
@@ -240,6 +265,9 @@ class Lumen:
                 self.landscape.close()
                 self.invalidate()
                 self.save()
+
+        if pending_values:
+            self.save()
 
     @property
     def active(self):
@@ -266,8 +294,13 @@ class Lumen:
 
     def change_quality(self, quality=None):
         names = tuple(PRESETS)
-        self.settings["quality"] = quality or names[(names.index(self.settings["quality"]) + 1) % len(names)]
-        self.invalidate()
+        was_active = self.active
+        quality = quality or names[(names.index(self.settings["quality"]) + 1) % len(names)]
+        self.settings = {**self.settings, "quality": quality}
+        if was_active != self.active:
+            self.invalidate()
+        if not self.active and self.gpu is not None:
+            self.release()
         self.toast("quality", self.translate("lumen.quality." + self.settings["quality"]))
         self.save()
 
@@ -308,6 +341,14 @@ class Lumen:
         if not self.active:
             return
         start = perf_counter()
+        gpu = self.gpu
+        if not gpu.batch_hit:
+            gpu.static_batch = None
+            if (not render._block_render_wrote_to_surface and gpu.batch_checked
+                    and all(not key[5] for _, _, _, key in gpu.sections)):
+                dx, dy = render.trans_world_location((0, 0))
+                gpu.static_batch = [(surface, round(x-dx), round(y-dy), bounds, key)
+                                    for surface, (x,y), bounds, key in gpu.sections]
         self.lighting.prepare(render, self.settings, self.preset, gpu=True)
         self._record("terrain", start)
 
@@ -319,7 +360,6 @@ class Lumen:
             self.settings[name] = 0.0 if self.settings[name] else DEFAULTS[name]
         else:
             self.settings[name] = not self.settings[name]
-        self.invalidate()
         self.save()
 
     def overlay(self, render):

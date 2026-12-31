@@ -26,6 +26,7 @@ def load(ctx: ClientModContext) -> None:
     ctx.render_hook("capture", visual.capture)
     ctx.render_hook("display_reset", visual.release)
     ctx.render_hook("world_transform", visual.transform)
+    ctx.render_hook("block_batch", visual.block_batch)
     ctx.render_hook("block_section", visual.block_section)
     ctx.render_hook("block_texture", visual.block_texture)
     ctx.config_menu(lambda render, parent: LumenConfigGUI(render, parent, visual))

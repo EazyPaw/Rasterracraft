@@ -4,9 +4,11 @@ out vec4 fragmentColor;
 uniform sampler2D terrainTexture, sceneryTexture, shadowTexture, bloomTexture, guiTexture, blocksTexture;
 uniform sampler2D atmosphereTexture, shaftsTexture, waterTexture;
 uniform sampler2D underlayTexture, accessTexture;
-uniform sampler2D wetTexture;
-uniform sampler2D occluderTexture, emitterTexture;
-uniform float rainStrength;
+uniform sampler2D wetTexture, cornerTexture;
+uniform float lightWeight;
+uniform sampler2D emitterTexture;
+uniform float rainStrength, caustics, bloomActive;
+uniform int detail;
 uniform sampler2D fluidFrames;
 uniform float rainWaterEnabled, windStrength, thunderStrength;
 uniform vec2 cameraPixel;
@@ -15,13 +17,14 @@ uniform int fogCount;
 uniform vec4 fogShapes[32];
 uniform vec2 fogSources[32];
 uniform vec2 rainTravel;
-uniform vec4 underlayRect, occluderRect, terrainRect, guiRect;
+uniform vec4 underlayRect, terrainRect, guiRect;
 uniform vec2 endFogOrigin;
 uniform float vignette, shaftsActive;
 uniform float blockSize, waterEnabled, bloomStrength, cameraY, moonIllumination;
 uniform vec2 resolution, atlasOrigin, atlasSize, sunPosition, moonPosition, bowPivot;
 uniform float bowScale;
 uniform float rimWidth;
+uniform bool silverRim;
 uniform float guiStrength;
 uniform float sunElevation, shadowStrength, sceneryBrightness;
 uniform float gradeSaturation, gradeContrast, gradeExposure, gradeTemperature, gradeTint, gradeToneMapping;
@@ -31,6 +34,7 @@ uniform int environment;
 uniform float sunVisibility, moonVisibility;
 uniform float nauseaStrength, blindnessStrength, nightVisionStrength;
 
+float square(float x) { return x*x; }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
 float stormFog(vec2 world) {
     // Independent volumes: common wind, individual depth/speed/size and overlap.
@@ -69,8 +73,8 @@ vec3 edgeReflection(vec2 p, bool solar) {
     float noon=solar?smoothstep(.40,.88,sunElevation):0;
     width*=1+noon*2.2;
     float offset=p.x*resolution.x-source.x;
-    float core=exp(-pow(offset/max(1,width),2));
-    float shoulder=exp(-pow(offset/max(1,width*2.6),2));
+    float core=exp(-square(offset/max(1,width)));
+    float shoulder=exp(-square(offset/max(1,width*2.6)));
     // A rough surface has a broad reflection lobe, concentrated below the
     // actual sun/moon. Warm chromatic highlights replace the flat gray rim.
     float highlight=core*.80+shoulder*.20;
@@ -83,6 +87,7 @@ float materialReflection(vec2 p, vec4 pixel) {
     // Compare original sharp material samples locally. Ratios remove most
     // slow baked lighting/tint changes without uploading a second full atlas.
     // One texture pixel = 1/16 block; never blur the scene or use screen noise.
+    if(detail==0) return 1.;
     vec2 q=vec2(p.x,1-p.y);
     vec2 stepUV=vec2(max(1,blockSize/16))/resolution;
     vec4 nearby=texture(blocksTexture,q+vec2(stepUV.x,0))
@@ -100,7 +105,7 @@ vec3 reflectWater(vec3 color, vec2 p, vec2 atlas) {
     if(water.a<.5 || water.b<.04 || waterEnabled<.5 || environment!=0 || (rainWaterEnabled<.5 && weather>.01)) return color;
     float top=atlasOrigin.y+water.g*blockSize;
     float depth=p.y*resolution.y-top;
-    if(depth<0 || depth>blockSize*14) return color;
+    if(depth<0 || depth>blockSize*6 || top<0) return color;
     float exposure=water.b*(1-weather*.85);
     vec2 worldPixel=p*resolution+vec2(cameraX,-cameraY*blockSize);
     // Coarse horizontal wavelets are stable in world space across tile seams.
@@ -108,11 +113,12 @@ vec3 reflectWater(vec3 color, vec2 p, vec2 atlas) {
     float wave=sin(cell.y*.87+timeSeconds*1.55)+sin(cell.y*.31-timeSeconds*.8+cell.x*.08)*.55;
     vec2 reflected=vec2(p.x+wave*.006,(2*top-p.y*resolution.y)/resolution.y);
     vec3 reflection=atmosphere(clamp(reflected,vec2(.001),vec2(.999)));
+    if(detail==0) return mix(color,reflection,.12*exposure*exp(-depth/blockSize));
     vec4 hills=distantScene(clamp(reflected,vec2(.001),vec2(.999)));
     reflection=mix(reflection,hills.rgb,hills.a*.30);
     vec4 object=layerPixel(terrainTexture,terrainRect,clamp(reflected,vec2(.001),vec2(.999))*resolution);
     reflection=mix(reflection,object.rgb,object.a*.60);
-    float fade=exp(-depth/(blockSize*3.4));
+    float fade=exp(-depth/(blockSize*1.55))*(1.-smoothstep(3.,6.,depth/blockSize));
     color=mix(color,reflection*vec3(.72,.83,.96),(.16+.16*twilight)*exposure*fade);
     bool solar=sunVisibility>.02;
     vec2 source=solar?sunPosition:moonPosition;
@@ -126,14 +132,26 @@ vec3 reflectWater(vec3 color, vec2 p, vec2 atlas) {
     vec3 tint=solar?mix(vec3(.88,.95,1),vec3(1,.64,.18),twilight):vec3(.57,.73,1);
     float width=resolution.y*(.023+depth/resolution.y*.07);
     float offset=(p.x*resolution.x-source.x)+wave*resolution.y*.009;
-    float path=exp(-pow(offset/max(1,width),2.0));
+    float path=exp(-square(offset/max(1,width)));
     float ripple=pow(max(0.0,sin(cell.y*1.87+timeSeconds*1.8+sin(cell.x*.43)*1.1)),7);
     float breakup=.35+.65*smoothstep(-.6,.7,sin(cell.x*.67+cell.y*.37-timeSeconds*.7));
     float glint=path*(.05+ripple*1.5)*breakup*fade*body*exposure;
-    float broad=exp(-pow(offset/max(1,width*2.4),2))*fade*body*exposure;
+    float broad=exp(-square(offset/max(1,width*2.4)))*fade*body*exposure;
     color+=tint*(glint*(.85+.80*bloomStrength)+broad*.07*bloomStrength);
     color+=mix(vec3(.86,.94,1),vec3(1,.96,.62),twilight)*pow(path*ripple*breakup,3)*fade*body*exposure*.65;
     return color;
+}
+// Two crossing networks of shallow-water caustics in world texels.
+// The phase stays attached to the reef when the camera moves.
+float causticLight(vec2 p) {
+    vec2 q=floor(p*16.)/16.;
+    float t=timeSeconds*.72;
+    float a=sin(q.x*3.7+sin(q.y*2.5+t)+t)+sin(q.y*4.1+q.x*.9-t);
+    float b=sin(q.x*2.1-q.y*3.+t)+cos(q.y*3.9+sin(q.x*3.-t));
+    return pow(max(0.,1.-abs(a*b)*1.8),4.);
+}
+vec4 materialFrame(vec2 tile, float row, float frame) {
+    return texture(fluidFrames,vec2((tile.x+frame)*.5,(tile.y+row)/3.));
 }
 vec3 scene(vec2 p) {
     vec2 pivot=bowPivot/resolution;
@@ -150,20 +168,61 @@ vec3 scene(vec2 p) {
     bool inAtlas=all(greaterThanEqual(atlas,vec2(0))) && all(lessThanEqual(atlas,vec2(1)));
     vec4 blocks=texture(blocksTexture,screenUV);
     vec4 field=inAtlas?texture(wetTexture,atlas):vec4(0);
-    if(field.g>.01 && blocks.a>.001) {
-        vec2 tile=fract(atlas*atlasSize/blockSize);
-        vec4 reference=texture(fluidFrames,vec2(tile.x*.5,tile.y));
-        vec4 current=texture(fluidFrames,vec2(.5+tile.x*.5,tile.y));
+    vec4 cellData=texture(shadowTexture,atlas);
+    vec2 tile=fract((pixel-atlasOrigin)/blockSize);
+    float material=round(field.a*255.);
+    float sourceAlpha=0.;
+    if(cellData.r>0.) {
+        float index=round(cellData.r*255.);
+        vec2 sprite=vec2(mod(index,16.),floor(index/16.));
+        sourceAlpha=texture(emitterTexture,(sprite+tile)/16.).a;
+    }
+    if((material==1. || material==2.) && blocks.a>.001) {
+        vec3 base=materialFrame(tile,material,0.).rgb;
+        vec3 frame=materialFrame(tile,material,1.).rgb;
+        blocks.rgb*=frame/max(base,vec3(1./255.));
+    }
+    vec2 light=texture(accessTexture,atlas).rg;
+    if(lightWeight>=0. && blocks.a>.001) {
+        vec2 extent=atlasSize/blockSize;
+        vec2 levels=texture(cornerTexture,(atlas*extent-.5)/(extent-1.)).rg;
+        float skyLight=levels.r*lightWeight;
+        float brightness=clamp(skyLight+levels.g,cellData.b*sourceAlpha,1.);
+        float ratio=skyLight/max(.001,skyLight+levels.g);
+        vec3 tint=mix(vec3(1.,.78,.47),skyLower,ratio);
+        tint/=max(.01,dot(tint,vec3(.299,.587,.114)));
+        float saturation=brightness*(1.-brightness)*4.;
+        blocks.rgb*=mix(vec3(brightness),min(vec3(1.),brightness*tint),saturation);
+    }
+    bool flooded=field.g>.01 && (field.g>.95 || tile.y>=1.-round(field.g*(255./200.)*blockSize)/blockSize);
+    if(flooded && blocks.a>.001) {
+        vec4 current=materialFrame(tile,0.,1.);
         if(field.g>.95) {
-            blocks.rgb*=current.rgb/max(reference.rgb,vec3(1.0/255));
-        } else if(tile.y >= 1.0-field.g*(255.0/200.0)-.002) {
-            // Invert the reference alpha blend, keeping the shaded wall
-            // stationary. Blue is nearly constant in the water atlas, so
-            // it provides a local light estimate even across AO gradients.
-            float light=clamp(blocks.b/max(.01,reference.b*reference.a+.42*(1.-reference.a)),0.,1.);
-            vec3 wall=max(vec3(0.),blocks.rgb-light*reference.rgb*reference.a)/max(.01,1.-reference.a);
-            blocks.rgb+=light*(current.rgb*current.a-reference.rgb*reference.a)
-                        +wall*(reference.a-current.a);
+            vec4 reference=materialFrame(tile,0.,0.);
+            blocks.rgb*=current.rgb/max(reference.rgb,vec3(1./255.));
+        } else {
+            if(material==1.) blocks.rgb=max(blocks.rgb,materialFrame(tile,1.,1.).rgb*.92);
+            float waterLight=max(light.r*(.16+.84*daylight),texture(accessTexture,atlas).a);
+            vec3 waterColor=current.rgb*vec3(.58,1.04,.91)*waterLight;
+            blocks.rgb=mix(blocks.rgb,waterColor,current.a*(material==1.?.42:.65));
+        }
+    }
+    // Deep water attenuates transmitted sky. The foreground remains sharp.
+    if(flooded && environment==0) {
+        vec4 pool=texture(waterTexture,atlas);
+        float depth=max(0.,(pixel.y-atlasOrigin.y)/blockSize-pool.g);
+        float deep=1.-exp(-depth*.22);
+        color=mix(color,vec3(.025,.16,.27)*(.18+.82*daylight),deep*.94);
+        blocks.rgb*=mix(vec3(1),vec3(.54,.86,.91),deep);
+        if(field.g>.95) {
+            // Prefer turquoise in sunlit shallows and indigo at depth.
+            float shallow=exp(-depth*.16)*light.r*daylight;
+            blocks.rgb+=vec3(.0,.16,.045)*shallow*blocks.a;
+            blocks.b*=1.-.14*deep;
+        }
+        if(caustics>.5 && light.r>.04 && daylight>.05) {
+            float rays=causticLight((pixel+cameraPixel-resolution*.5)/blockSize);
+            blocks.rgb+=vec3(.022,.064,.075)*rays*blocks.a*light.r*daylight*(1.-weather);
         }
     }
     color=color*(1.0-blocks.a)+blocks.rgb;
@@ -198,20 +257,22 @@ vec3 scene(vec2 p) {
     float shaftAccess=1;
     float frontPlane=0;
     if(inAtlas) {
-        vec2 light=texture(accessTexture,atlas).rg;
         exposure=light.r;
-        vec4 shadow=texture(shadowTexture,atlas);
-        shaftAccess=shadow.a;
-        color*=shadow.rgb*(1-.20*thunderStrength*exposure);
-        // Solar visibility is interpolated independently of scene textures.
-        color*=1-(1-light.g)*geometry*.23*shadowStrength*daylight;
-        ivec2 cells=textureSize(accessTexture,0);
-        ivec2 cell=min(ivec2(atlas*vec2(cells)),cells-1);
-        frontPlane=texelFetch(accessTexture,cell,0).b;
-        // Keep the original texture contrast at the source and glow in its surroundings.
-        float sourceAlpha=texture(emitterTexture,atlas).r;
-        float halo=1-sourceAlpha*max(blocks.a,terrain.a);
-        color+=texture(bloomTexture,atlas).rgb*halo;
+        shaftAccess=cellData.a;
+        int edges=int(round(cellData.g*255.));
+        float crease=0.;
+        if((edges&1)!=0) crease=max(crease,1.-tile.x*3.);
+        if((edges&2)!=0) crease=max(crease,1.-tile.y*3.);
+        if((edges&4)!=0 && detail>0) crease=max(crease,1.-(1.-tile.x)*4.);
+        float contact=crease*crease*shadowStrength*.24*blocks.a*(1.-terrain.a);
+        vec3 tint=environment==-1 ? vec3(1,.975,.95) : vec3(1,.99-.035*twilight,.98-.10*twilight);
+        color*=tint*(1.-contact)*(1.-.20*thunderStrength*exposure);
+        frontPlane=texelFetch(accessTexture,ivec2(atlas*textureSize(accessTexture,0)),0).b;
+        color*=1.-(1.-light.g)*blocks.a*(1.-terrain.a)*(1.-frontPlane)*.23*shadowStrength*daylight;
+        if(bloomActive>.5 && terrain.a<1.) {
+            vec3 glow=texture(bloomTexture,screenUV).rgb;
+            color+=glow*bloomStrength*6.5*(1.-sourceAlpha)*(1.-terrain.a)*(1.-min(color,vec3(1.))*.65);
+        }
     }
     if(environment==1) {
         // In this side-on view the rear plane is deeper, as are the edges
@@ -229,21 +290,34 @@ vec3 scene(vec2 p) {
     if(shaftsActive>.5) {
         // Light is integrated at low resolution. Apply the actual silhouette
         // here so coarse voxels and filtering never enlarge moving shadows.
-        float local=max(max(blocks.a,underlay.a),layerPixel(occluderTexture,occluderRect,pixel).a);
+        float local=max(max(blocks.a,underlay.a),terrain.a);
         float direct=(1-sky.a)*(1-scenery.a*.96)*(1-local);
         color+=texture(shaftsTexture,screenUV).rgb*mix(.30,1.0,direct)*(1-local)*shaftAccess;
     }
     if(environment==0) color+=vec3(.016,.035,.078)*geometry*exposure*night*moonIllumination*(1-weather);
-    if(environment==0 && sunVisibility>.01 && exposure>.02) {
+    if(environment==0 && rimWidth>0. && sunVisibility>.01 && exposure>.02) {
         vec4 above=texture(blocksTexture,vec2(p.x,1-p.y+rimWidth/resolution.y));
         float rim=max(0.0,blocks.a-above.a)*(1-terrain.a);
         if(rim>0) color+=edgeReflection(p,true)*rim*materialReflection(p,blocks)*sunVisibility*(1-weather)*sqrt(exposure);
     }
-    if(environment==0 && night>.01) {
+    if(environment==0 && rimWidth>0. && night>.01) {
         float top=texture(blocksTexture,vec2(p.x,1-p.y+rimWidth/resolution.y)).a;
         float side=texture(blocksTexture,vec2(p.x+rimWidth/resolution.x,1-p.y)).a;
         float rim=max(0.0,blocks.a-min(top,side))*(1-terrain.a);
-        if(rim>0) color+=edgeReflection(p,false)*rim*materialReflection(p,blocks)*night*moonIllumination*(1-weather)*sqrt(exposure);
+        if(rim>0) {
+            vec3 reflected=edgeReflection(p,false);
+            float sky=sqrt(exposure);
+            if(silverRim && cellData.b==0.) {
+                // Sample the exposed side of a solid silhouette. Inside the
+                // opaque cell skylight itself often falls to zero.
+                vec2 above=atlas-vec2(0.,blockSize/atlasSize.y);
+                float skylight=texture(accessTexture,above).r;
+                sky=max(sky,smoothstep(.12,.94,skylight));
+                float facing=max(0.,blocks.a-top);
+                reflected=reflected*.8+vec3(.50,.64,.81)*mix(.40,1.,facing);
+            }
+            color+=reflected*rim*materialReflection(p,blocks)*night*moonIllumination*(1-weather)*sky;
+        }
     }
     if(rainStrength>.001 && environment==0 && field.b>.001) {
         vec2 world=floor(p*resolution+cameraPixel);
@@ -261,7 +335,7 @@ vec3 scene(vec2 p) {
         float illumination=(.055+.65*daylight)*exposure;
         illumination=max(illumination,min(.7,dot(color,vec3(.21,.72,.07))*.8));
         color=mix(color,vec3(.90,.95,1)*illumination,alpha);
-        if(thunderStrength>.01) {
+        if(detail>0 && thunderStrength>.01) {
             float fog=stormFog(world)*thunderStrength*exposure*field.b*(.25+.75*smoothstep(.15,.75,p.y));
             color=mix(color,mix(skyLower,vec3(.49,.53,.56)*(.15+.85*daylight),.70),fog);
         }

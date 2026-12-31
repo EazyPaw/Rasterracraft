@@ -44,21 +44,9 @@ def exposed(world, x, y):
     return float(light[x % 16, y]) / 15
 
 
-class VoxelLighting:
+class EmissionPalette:
+    """Shared source colors for the native compositor and CPU reference."""
     def __init__(self):
-        self.key = None
-        self.geometry_key = None
-        self._sources = None
-        self.shadow = self.glow = None
-        self.origin = (0, 0)
-        self.water = []
-        self.rebuild_ms = 0.0
-        self.shadow_low = self.glow_low = None
-        self.access_low = None
-        self.emitter_mask = None
-        self.water_data = None
-        self.wet_low = None
-        self.wet_faces = []
         self.emitter_colors = {}
 
     def emission_color(self, render, block, settings):
@@ -86,6 +74,29 @@ class VoxelLighting:
             self.emitter_colors.clear()
         self.emitter_colors[key] = color
         return color
+
+    def position(self, render):
+        x, y = render.trans_world_location(self.origin)
+        return round(x), round(y)
+
+
+class VoxelLighting(EmissionPalette):
+    """CPU reference renderer for software lighting and atlas tests."""
+    def __init__(self):
+        self.key = None
+        self.geometry_key = None
+        self._sources = None
+        self.shadow = self.glow = None
+        self.origin = (0, 0)
+        self.water = []
+        self.rebuild_ms = 0.0
+        self.shadow_low = self.glow_low = None
+        self.access_low = None
+        self.emitter_mask = None
+        self.water_data = None
+        self.wet_low = None
+        self.wet_faces = []
+        super().__init__()
 
     def clear(self):
         self.key = None
@@ -403,10 +414,6 @@ class VoxelLighting:
         self.geometry_key = key
         self.key = key, emission
         self.rebuild_ms = (perf_counter() - start) * 1000
-
-    def position(self, render):
-        x, y = render.trans_world_location(self.origin)
-        return round(x), round(y)
 
     def shade(self, render):
         if self.shadow is not None:

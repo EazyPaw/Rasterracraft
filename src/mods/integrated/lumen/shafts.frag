@@ -4,7 +4,7 @@ out vec4 fragmentColor;
 uniform sampler2D occlusionTexture;
 uniform vec2 resolution, sunPosition, moonPosition;
 uniform vec3 sunColor;
-uniform float sunVisibility, moonVisibility, twilight, weather, bloomStrength, moonIllumination;
+uniform float sunVisibility, moonVisibility, twilight, weather, shaftStrength, moonIllumination;
 uniform int shaftSamples;
 uniform float voxelShafts;
 
@@ -31,7 +31,8 @@ void main() {
         vec2 q=p+ray*t*.97;
         float weight=attenuation*(.35+t*.65);
         vec2 spread=normal*(1-t);
-        float open=visibility(q,lod)*.50+visibility(q+spread,lod)*.25+visibility(q-spread,lod)*.25;
+        float open=visibility(q,lod);
+        if(shaftSamples>24) open=.50*open+.25*(visibility(q+spread,lod)+visibility(q-spread,lod));
         energy+=open*weight;
         normalization+=weight;
         attenuation*=attenuationStep;
@@ -41,5 +42,5 @@ void main() {
         float levels=scatter*16;
         scatter=(floor(levels)+smoothstep(.37,.63,fract(levels)))/16;
     }
-    fragmentColor=vec4(tint*scatter*body*(1-weather)*(.16+.48*twilight)*bloomStrength,1);
+    fragmentColor=vec4(tint*scatter*body*(1-weather)*(.16+.48*twilight)*shaftStrength,1);
 }

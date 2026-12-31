@@ -20,6 +20,7 @@ def sky_state(render):
     weather = storm_strength(render)
     state = dict(render.get_sky_state(weather_intensity=weather,
                                     thunder_intensity=getattr(render,"thunder_intensity",0)*weather))
+    state["lumen_weather"] = weather
     if render.client_world.environment == 1:
         state.update(upper=(15, 8, 29), lower=(70, 36, 91))
     if render.client_world.environment != 0:

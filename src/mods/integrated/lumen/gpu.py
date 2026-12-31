@@ -3,13 +3,13 @@
 from pathlib import Path
 from collections import OrderedDict
 from time import perf_counter_ns
-import ctypes
-import os
 
 import numpy as np
 import pygame
 
 from .scenery_world import CEILING
+from .settings import BUDGETS
+from .fluids import PATHS
 
 
 VERTEX = """#version 330
@@ -19,37 +19,22 @@ void main() { uv = position * 0.5 + 0.5; gl_Position = vec4(position, 0.0, 1.0);
 """
 
 
-try:
-    _compare_bytes = ctypes.CDLL("msvcrt" if os.name == "nt" else None).memcmp
-    _compare_bytes.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t)
-    _compare_bytes.restype = ctypes.c_int
-except (AttributeError, OSError):
-    _compare_bytes = None
+def _occupied(values, axis, mask):
+    # Alpha is the high byte on SDL BGRA surfaces. Unsigned maximum then
+    # tests the entire row with SIMD, without allocating an alpha plane.
+    reduction = np.maximum if mask == 0xff000000 else np.bitwise_or
+    return np.flatnonzero(reduction.reduce(values, axis=axis) & np.uint32(mask))
 
 
-def alpha_bounds(surface, empty_band=None):
-    # Pygame's bounding rect scans pixels individually. Use NumPy's native
-    # reductions on the existing Surface buffer and avoid copying the image.
-    first, last = 0, surface.get_height()
-    pitch = surface.get_pitch()
-    if _compare_bytes is not None and empty_band is not None and len(empty_band) == pitch * 64:
-        # Most dynamic layers have large untouched transparent bands. Skip
-        # them using a contiguous byte comparison before reducing alpha.
-        band_rows = 64
-        first_byte = ctypes.c_char.from_buffer(surface.get_view("1"))
-        address = ctypes.addressof(first_byte)
-        while last - first >= band_rows and _compare_bytes(address + first*pitch, empty_band, len(empty_band)) == 0:
-            first += band_rows
-        while last - first >= band_rows and _compare_bytes(address + (last-band_rows)*pitch, empty_band, len(empty_band)) == 0:
-            last -= band_rows
-    pixels = pygame.surfarray.pixels2d(surface).view(np.uint32)[:, first:last]
-    alpha = np.uint32(surface.get_masks()[3])
-    rows = np.flatnonzero(np.bitwise_or.reduce(pixels, axis=0) & alpha)
-    if rows.size == 0:
+def alpha_bounds(surface):
+    pixels = pygame.surfarray.pixels2d(surface).view(np.uint32)
+    mask = surface.get_masks()[3]
+    rows = _occupied(pixels, 0, mask)
+    if not rows.size:
         return pygame.Rect(0, 0, 0, 0)
-    columns = np.flatnonzero(np.bitwise_or.reduce(pixels[:, rows[0]:rows[-1] + 1], axis=1) & alpha)
-    left, right = columns[0], columns[-1]
-    return pygame.Rect(int(left), first+int(rows[0]), int(right-left+1), int(rows[-1]-rows[0]+1))
+    columns = _occupied(pixels[:, rows[0]:rows[-1]+1], 1, mask)
+    return pygame.Rect(int(columns[0]), int(rows[0]), int(columns[-1]-columns[0]+1),
+                       int(rows[-1]-rows[0]+1))
 
 
 class Compositor:
@@ -63,7 +48,6 @@ class Compositor:
             raise RuntimeError(f"OpenGL is using a software renderer ({renderer})")
         self.size = render.screen.get_size()
         self.foreground = pygame.Surface(self.size, pygame.SRCALPHA, 32)
-        self.empty_band = bytes(self.foreground.get_pitch() * 64)
         self.textures = {}
         self.upload_buffers = {}
         self.uploaded_atlas = None
@@ -76,8 +60,10 @@ class Compositor:
         self.scenery_bytes = 0
         self.scenery_program = self.scenery_vao = None
         self.scenery_mix_program = self.scenery_mix_vao = None
-        self.uploaded_gui = None
+        self.uploaded_gui = {}
         self.gui_rect = (0, 0, 0, 0)
+        self.batch_key = self.static_batch = None
+        self.batch_hit = False
         self.sections = []
         self.section_cache = OrderedDict()
         self.section_bytes = 0
@@ -93,7 +79,7 @@ class Compositor:
         self.atmosphere_target = self.shaft_target = None
         self.atmosphere_fbo = self.shaft_fbo = None
         self.occlusion_program = self.occlusion_vao = self.occlusion_target = self.occlusion_fbo = None
-        self.water_target = self.emitter_target = None
+        self.water_target = self.corner_target = self.bloom = None
         self.fluid_target = None
         self.fog_target = None
         self.fog_seed = None
@@ -118,8 +104,10 @@ class Compositor:
                 self.program[name].value = unit
             self.program["fluidFrames"].value = 8
             self.program["fogTexture"].value = 9
-            self.program["occluderTexture"].value = 12
+            from .bloom import Bloom
+            self.bloom = Bloom(self.ctx, VERTEX, self.buffer)
             self.program["emitterTexture"].value = 10
+            self.program["cornerTexture"].value = 12
             self.atmosphere_program = self.ctx.program(vertex_shader=VERTEX,
                 fragment_shader=Path(__file__).with_name("atmosphere.frag").read_text(encoding="utf-8"))
             self.shaft_program = self.ctx.program(vertex_shader=VERTEX,
@@ -235,26 +223,44 @@ class Compositor:
         texture.write(buffer, viewport=viewport)
 
     def update_gui(self, surface):
-        view = surface.get_view("1")
-        previous = self.uploaded_gui
-        if previous is not None and _compare_bytes is not None and len(previous) == surface.get_pitch()*surface.get_height():
-            # Both buffers stay alive for the comparison. The common static
-            # HUD frame requires no duplicate full-window RGBA allocation.
-            first_byte = ctypes.c_char.from_buffer(view)
-            if _compare_bytes(ctypes.addressof(first_byte), previous, len(previous)) == 0:
-                return
-        data = view.raw
-        if _compare_bytes is None and data == previous:
-            return
-        self.gui_rect = self.upload_layer(4, surface)
-        self.uploaded_gui = data
+        # The FPS counter and hotbar are usually separated by an empty
+        # screen. Keep them in independent native-resolution rectangles.
+        import moderngl
+        pixels = pygame.surfarray.pixels2d(surface).view(np.uint32)
+        mask = surface.get_masks()[3]
+        rows = _occupied(pixels, 0, mask)
+        spans = []
+        if rows.size:
+            gaps = np.flatnonzero(np.diff(rows) > 24)
+            for band in np.split(rows, gaps+1) if gaps.size < 8 else (rows,):
+                y, end = int(band[0]), int(band[-1])+1
+                cols = _occupied(pixels[:, y:end], 1, mask)
+                spans.append((int(cols[0]), y, int(cols[-1]-cols[0]+1), end-y))
+        del pixels
+        texture = self.textures.get(4)
+        if texture is None:
+            texture = self.textures[4] = self.ctx.texture(self.size, 4)
+            texture.swizzle = "BGRA"
+            texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+            texture.write(bytes(self.size[0]*self.size[1]*4))
+        for rect in self.uploaded_gui.keys() - set(spans):
+            texture.write(bytes(rect[2]*rect[3]*4), viewport=rect)
+        current = {}
+        for rect in spans:
+            tile = surface if rect[2:] == self.size else surface.subsurface(rect).copy()
+            data = tile.get_view("1").raw
+            if data != self.uploaded_gui.get(rect):
+                self.write_layer(4, texture, data, len(data), rect)
+            current[rect] = data
+        self.uploaded_gui = current
+        self.gui_rect = (0, 0, *self.size) if spans else (0,0,0,0)
 
     def upload_layer(self, unit, surface, rect=None):
         """Upload the used pixels of an RGBA layer into stable texture storage."""
         import moderngl
 
         if rect is None:
-            rect = alpha_bounds(surface, self.empty_band)
+            rect = alpha_bounds(surface)
         if rect:
             texture = self.textures.get(unit)
             if texture is None:
@@ -267,7 +273,7 @@ class Compositor:
 
     def save_underlay(self, bounds=None):
         """Keep background entities behind the GPU's cached voxel sections."""
-        rect = alpha_bounds(self.foreground, self.empty_band) if bounds is None else bounds
+        rect = alpha_bounds(self.foreground) if bounds is None else bounds
         self.underlay_rect = self.upload_layer(14, self.foreground, rect)
         if rect:
             self.foreground.fill((0, 0, 0, 0), rect)
@@ -368,7 +374,7 @@ class Compositor:
 
     def save_occluders(self):
         # Snapshot only entities drawn before particles and selection outlines.
-        self.occluder_rect = alpha_bounds(self.foreground, self.empty_band)
+        self.occluder_rect = alpha_bounds(self.foreground)
         self.occluders = self.foreground.subsurface(self.occluder_rect).copy() if self.occluder_rect else None
 
     def player_occluder(self, render, before):
@@ -379,9 +385,9 @@ class Compositor:
             render._set_draw_surface(self.player_surface)
         else:
             render._set_draw_surface(self.foreground)
-            self.foreground.blit(self.player_surface,(0,0))
-            player = alpha_bounds(self.player_surface, self.empty_band)
+            player = alpha_bounds(self.player_surface)
             if player:
+                self.foreground.blit(self.player_surface, player, player)
                 rect = self.occluder_rect.union(player) if self.occluder_rect else player
                 layer = pygame.Surface(rect.size, pygame.SRCALPHA, 32)
                 if self.occluders is not None:
@@ -393,15 +399,18 @@ class Compositor:
     def fluid_frames(self, render):
         import moderngl
         resources = render.client.resources_manager
-        current = resources.get_texture_img("blocks.water_still")
-        entry = resources.textures.get(("blocks.water_still",False,False,False))
-        base = entry["textures"][0] if isinstance(entry,dict) else current
-        identity = (id(base),id(current))
+        current = tuple(resources.get_texture_img(path) for path in PATHS)
+        entries = (resources.textures.get((path, False, False, False)) for path in PATHS)
+        base = tuple(e["textures"][0] if isinstance(e, dict) else image for e, image in zip(entries, current))
+        identity = (base, current)
         if identity != self.fluid_identity:
-            size = base.get_size()
-            atlas = pygame.Surface((size[0]*2,size[1]),pygame.SRCALPHA,32)
-            atlas.blit(base,(0,0))
-            atlas.blit(current,(size[0],0))
+            size = max(image.get_width() for image in base)
+            atlas = pygame.Surface((size*2, size*len(PATHS)), pygame.SRCALPHA, 32)
+            for row, pair in enumerate(zip(base, current)):
+                for col, image in enumerate(pair):
+                    if image.get_size() != (size, size):
+                        image = pygame.transform.scale(image, (size, size))
+                    atlas.blit(image, (col*size, row*size))
             if self.fluid_target is None or self.fluid_target.size != atlas.get_size():
                 if self.fluid_target is not None:
                     self.fluid_target.release()
@@ -413,6 +422,7 @@ class Compositor:
 
     def present(self, render, visual, strengths, *, capture=False, include_gui=True):
         import moderngl
+        budget = BUDGETS[visual.settings["quality"]]
         profile = getattr(render, "frame_profile", None)
         started = perf_counter_ns() if profile else 0
         # A first presentation or screenshot can run before world stages (or
@@ -431,25 +441,12 @@ class Compositor:
             started = profile.detail("lumen.gl_sections", started)
         terrain_rect = self.upload_layer(0, self.foreground)
         lighting = visual.lighting
-        geometry_changed = self.uploaded_atlas is None or self.uploaded_atlas[0] != lighting.geometry_key
-        if geometry_changed:
-            self.upload(2, lighting.shadow_low, linear=True)
+        if self.uploaded_atlas != lighting.key:
+            self.upload(2, lighting.shadow_low)
             self.upload(13, lighting.access_low, linear=True)
             self.upload(15, lighting.wet_low)
-        if self.uploaded_atlas != lighting.key:
-            self.upload(3, lighting.glow_low, linear=True)
-            mask = lighting.emitter_mask
-            mask_size = (mask.shape[1], mask.shape[0])
-            if self.emitter_target is None or self.emitter_target.size != mask_size:
-                replacement = self.ctx.texture(mask_size, 1, alignment=1)
-                replacement.filter = (moderngl.NEAREST, moderngl.NEAREST)
-                replacement.repeat_x = replacement.repeat_y = False
-                if self.emitter_target is not None:
-                    self.emitter_target.release()
-                self.emitter_target = replacement
-            self.emitter_target.write(mask, alignment=1)
+            self.upload(16, lighting.glow_low)
             self.uploaded_atlas = lighting.key
-        if geometry_changed:
             water = lighting.water_data
             size = (water.shape[1], water.shape[0])
             if self.water_target is None or self.water_target.size != size:
@@ -458,7 +455,14 @@ class Compositor:
                 self.water_target = self.ctx.texture(size, 4, dtype="f4")
                 self.water_target.filter = (moderngl.NEAREST, moderngl.NEAREST)
                 self.water_target.repeat_x = self.water_target.repeat_y = False
-            self.water_target.write(water.tobytes())
+            self.water_target.write(water)
+            dims = (size[0]-1, size[1]-1)
+            if self.corner_target is None or self.corner_target.size != dims:
+                if self.corner_target is not None:
+                    self.corner_target.release()
+                self.corner_target = self.ctx.texture(dims, 2)
+                self.corner_target.repeat_x = self.corner_target.repeat_y = False
+            self.corner_target.write(lighting.corners)
         if include_gui:
             self.update_gui(render._gui_surface)
         if self.shafts_active and self.occluders is not None:
@@ -473,7 +477,8 @@ class Compositor:
             self.cloud_seed = cloud_identity
         self.scenery_target.use(1)
         for unit, texture in self.textures.items():
-            texture.use(unit)
+            if unit < 16:
+                texture.use(unit)
         self.block_target.use(5)
         self.water_target.use(11)
         if profile:
@@ -482,9 +487,9 @@ class Compositor:
         from .atmosphere import moon_illumination
         from .weather import storm_strength
         from .landscape import scenery_brightness
-        weather = storm_strength(render)
+        weather = state["lumen_weather"] if "lumen_weather" in state else storm_strength(render)
         thunder = getattr(render, "thunder_intensity", 0)
-        storm_enabled = environment == 0 and visual.settings["storm_effects"]
+        storm_enabled = environment == 0 and budget.detail > 0 and visual.settings["storm_effects"]
         motion = visual.weather_motion.advance(visual.seconds, thunder if storm_enabled else 0)
         uniforms = {
             "timeSeconds": visual.seconds,
@@ -505,14 +510,19 @@ class Compositor:
             "environment": environment,
             "nauseaStrength": strengths[0], "blindnessStrength": strengths[1], "nightVisionStrength": strengths[2],
             "atlasOrigin": lighting.position(render),
-            "atlasSize": (lighting.shadow_low.get_width() * render.block_size / visual.preset[1],
-                          lighting.shadow_low.get_height() * render.block_size / visual.preset[1]),
+            "atlasSize": (lighting.shadow_low.get_width() * render.block_size,
+                          lighting.shadow_low.get_height() * render.block_size),
             "cameraX": render.camera.x * render.block_size,
             "cameraY": render.camera.y,
             "underlayRect": self.underlay_rect,
             "terrainRect": terrain_rect,
             "guiRect": self.gui_rect,
-            "occluderRect": tuple(self.occluder_rect),
+            "detail": budget.detail,
+            "lightWeight": state["sky_light_weight"] if state.get("defer_block_light") else -1.,
+            "caustics": float(visual.settings["caustics"] and budget.detail > 0),
+            "shaftStrength": visual.settings["shaft_strength"],
+            "silverRim": visual.settings["silver_rim"],
+            "bloomActive": float(not visual.settings["screen_bloom"] and lighting.has_emitters and visual.settings["bloom"] > 0),
             "shaftsActive": float(self.shafts_active),
             "vignette": visual.settings["vignette"],
             "blockSize": render.block_size,
@@ -527,7 +537,7 @@ class Compositor:
             "guiStrength": float(include_gui),
             "moonPhase": float(render.get_moon_phase()),
             "moonIllumination": moon_illumination(render),
-            "shaftSamples": 48 if visual.settings["quality"] == "ultra" else 24,
+            "shaftSamples": budget.shaft_samples,
             "bowScale": getattr(render, "_bow_view_zoom", 1.0),
             "bowPivot": render._bow_zoom_pivot(),
         }
@@ -545,6 +555,14 @@ class Compositor:
             for name in stage.keys() & uniforms.keys():
                 stage[name].value = uniforms[name]
         self.ctx.disable(moderngl.BLEND)
+        sky_size = tuple((v+budget.sky_divisor-1)//budget.sky_divisor for v in self.size)
+        if self.atmosphere_target.size != sky_size:
+            self.atmosphere_fbo.release()
+            self.atmosphere_target.release()
+            self.atmosphere_target = self.ctx.texture(sky_size, 4)
+            self.atmosphere_target.repeat_x = self.atmosphere_target.repeat_y = False
+            self.atmosphere_target.filter = (moderngl.NEAREST, moderngl.NEAREST)
+            self.atmosphere_fbo = self.ctx.framebuffer([self.atmosphere_target])
         self.atmosphere_fbo.use()
         self.ctx.viewport = (0, 0, *self.atmosphere_target.size)
         self.atmosphere_vao.render(mode=moderngl.TRIANGLE_STRIP)
@@ -556,7 +574,7 @@ class Compositor:
             self.occlusion_program["occluderRect"].value = tuple(self.occluder_rect)
             self.occlusion_program["maskSize"].value = self.occlusion_target.size
             voxel = visual.settings["shaft_style"] == "voxel"
-            divisor = 8 if voxel else 4
+            divisor = max(8, budget.shaft_divisor) if voxel else budget.shaft_divisor
             size = tuple((v + divisor - 1) // divisor for v in self.size)
             if self.shaft_target is None or self.shaft_target.size != size or self.shaft_voxel != voxel:
                 if self.shaft_fbo is not None:
@@ -573,14 +591,12 @@ class Compositor:
             self.block_sampler.use(5)
             self.occlusion_vao.render(mode=moderngl.TRIANGLE_STRIP)
             self.block_sampler.clear(5)
-            self.occlusion_target.build_mipmaps()
+            self.occlusion_target.build_mipmaps(max_level=min(3, min(self.occlusion_target.size).bit_length()-1))
             self.occlusion_target.use(12)
             self.shaft_fbo.use()
             self.ctx.viewport = (0, 0, *self.shaft_target.size)
             self.shaft_vao.render(mode=moderngl.TRIANGLE_STRIP)
             self.shaft_target.use(7)
-            if 12 in self.textures:
-                self.textures[12].use(12)
             if profile:
                 started = profile.detail("lumen.gl_volumetric_light", started)
         self.fluid_frames(render)
@@ -615,6 +631,23 @@ class Compositor:
                 self.program["fogShapes"].value = shapes + ((0, 0, 0, 0),) * padding
                 self.program["fogSources"].value = sources + ((0, 0),) * padding
             self.fog_target.use(9)
+        # Unit 10 holds clouds during the sky pass and emission sprites here.
+        self.textures[16].use(10)
+        self.corner_target.use(12)
+        post = visual.settings["screen_bloom"] and uniforms["bloomStrength"] > 0
+        if post:
+            # Render the entire graded world, including entities, effects and
+            # atmospheric light. HUD is composited once after the filter.
+            self.program["guiStrength"].value = 0.
+            self.bloom.begin_scene(self.size)
+            self.vao.render(mode=moderngl.TRIANGLE_STRIP)
+            if profile:
+                started = profile.detail("lumen.gl_scene", started)
+        if post or uniforms["bloomActive"]:
+            self.bloom.draw(self.size, budget, uniforms, visual.settings["bloom_radius"],
+                            visual.settings["bloom_threshold"] if post else None)
+            if profile:
+                started = profile.detail("lumen.gl_bloom", started)
         if capture:
             if self.framebuffer is None:
                 self.framebuffer = self.ctx.simple_framebuffer(self.size, components=4)
@@ -623,9 +656,10 @@ class Compositor:
             self.ctx.screen.use()
         self.ctx.viewport = (0, 0, *self.size)
         self.ctx.disable(moderngl.BLEND)
-        # Unit 10 is the cloud atlas during the atmosphere pass.
-        self.emitter_target.use(10)
-        self.vao.render(mode=moderngl.TRIANGLE_STRIP)
+        if post:
+            self.bloom.finish_scene(uniforms)
+        else:
+            self.vao.render(mode=moderngl.TRIANGLE_STRIP)
         if profile:
             started = profile.detail("lumen.gl_composite", started)
         if capture:
@@ -637,7 +671,7 @@ class Compositor:
 
     def draw_sections(self, render):
         import moderngl
-        section_positions = tuple((key, int(x), int(y), tuple(bounds) if bounds is not None else None)
+        section_positions = tuple((key, round(x), round(y), tuple(bounds) if bounds is not None else None)
                                   for _, (x, y), bounds, key in self.sections)
         if self.drawn_sections == section_positions:
             return
@@ -648,7 +682,7 @@ class Compositor:
         self.ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA,
                                moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA)
         for surface, (x, y), bounds, key in self.sections:
-            x, y = int(x), int(y)
+            x, y = round(x), round(y)
             if bounds is None:
                 bounds = surface.get_rect()
             if x + bounds.right < 0 or y + bounds.bottom < 0 or x + bounds.x > self.size[0] or y + bounds.y > self.size[1]:
@@ -699,7 +733,7 @@ class Compositor:
                          self.atmosphere_fbo, self.shaft_fbo, self.atmosphere_target, self.shaft_target,
                          self.atmosphere_vao, self.shaft_vao, self.atmosphere_program, self.shaft_program,
                          self.occlusion_fbo, self.occlusion_target, self.occlusion_vao, self.occlusion_program,
-                         self.water_target, self.emitter_target,
+                         self.water_target, self.corner_target, self.bloom,
                          self.fluid_target,
                          self.fog_target,
                          self.block_vao, self.block_program, self.vao, self.buffer, self.program):

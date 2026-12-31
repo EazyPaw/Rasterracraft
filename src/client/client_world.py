@@ -29,6 +29,8 @@ class _PendingBlock:
 
 
 class ClientWorld:
+    RENDER_SECTION_WIDTH = 8
+    RENDER_SECTION_HEIGHT = 4
     SOUND_MAX_DISTANCE = 16.0
     SOUND_FULL_VOLUME_DISTANCE = 1.5
     SOUND_PAN_STRENGTH = 0.85
@@ -54,10 +56,15 @@ class ClientWorld:
         # self.bubble_cells: dict[int, set[tuple[int, int, int]]] = {}
         self._render_revision = 0
         self._render_chunk_versions: dict[int, int] = {}
+        # Separate full replacements from local edits. Weather still observes
+        # every revision, while section caches only depend on their AO rim.
+        self._render_full_versions = {}
+        self._render_section_versions = {}
+        self._render_column_versions = {}
         # Pure sprite changes have no effect on AO, weather or Lumen occupancy.
         self._circuit_frames = {}
         self._emitter_versions = {}
-        self._dynamic_light_chunks = set()
+        self._render_light_versions = {}
         self._piston_cells = {}
         self._chunk_state_lock = threading.RLock()
         self._loading_chunks: set[int] = set()
@@ -84,9 +91,30 @@ class ClientWorld:
     def _mark_render_chunk_dirty(self, rx: int) -> None:
         self._circuit_frames.pop(rx, None)
         self._emitter_versions.pop(rx, None)
-        self._dynamic_light_chunks.discard(rx)
+        self._render_light_versions.pop(rx, None)
         self._render_revision += 1
         self._render_chunk_versions[rx] = self._render_revision
+
+        self._render_full_versions[rx] = self._render_revision
+        self._render_section_versions.pop(rx, None)
+        self._render_column_versions.pop(rx, None)
+
+    def _mark_render_area_dirty(self, x0, y0, x1, y1, *, light_only=False):
+        """Inclusive bounds within one chunk, plus the one-cell sampling rim."""
+        rx = x0 // 16
+        self._render_revision += 1
+        rev = self._render_revision
+        versions = self._render_light_versions if light_only else self._render_section_versions
+        sections = versions.setdefault(rx, {})
+        if not light_only:
+            columns = self._render_column_versions.setdefault(rx, {})
+            for x in range(x0, x1 + 1):
+                columns[x] = rev
+        w, h = self.RENDER_SECTION_WIDTH, self.RENDER_SECTION_HEIGHT
+        for sx in range((x0 - 1) // w, (x1 + 1) // w + 1):
+            for sy in range((y0 - 1) // h, (y1 + 1) // h + 1):
+                sections[sx, sy] = rev
+        self._render_chunk_versions[rx] = rev
 
     def begin_chunk_load(self, rx: int) -> int:
         with self._chunk_state_lock:
@@ -365,17 +393,26 @@ class ClientWorld:
         light_array = np.maximum(sky_array, block_array)
         with self._chunk_state_lock:
             self._light_update_epochs[rx] = self._light_update_epochs.get(rx, 0) + 1
-            same_sky = np.array_equal(self.sky_light_map.get(rx), sky_array)
-            if same_sky and np.array_equal(self.block_light_map.get(rx), block_array):
+            previous_sky = self.sky_light_map.get(rx)
+            previous_block = self.block_light_map.get(rx)
+            if np.array_equal(previous_sky, sky_array) and np.array_equal(previous_block, block_array):
                 return
             self.light_map[rx] = light_array
             self.sky_light_map[rx] = sky_array
             self.block_light_map[rx] = block_array
             self._light_snapshots[rx] = (light_array, sky_array, block_array)
-            if same_sky:
-                self._dynamic_light_chunks.add(rx)
-            else:
+            if previous_sky is None or previous_block is None or (
+                previous_sky.shape != sky_array.shape or previous_block.shape != block_array.shape
+            ):
                 self._mark_render_chunk_dirty(rx)
+            else:
+                # Compact packets contain the whole chunk even for a single
+                # light level change. Only invalidate sections touching it.
+                changed = (previous_sky != sky_array) | (previous_block != block_array)
+                for x in np.flatnonzero(changed.any(axis=1)):
+                    ys = np.flatnonzero(changed[x])
+                    wx = rx * 16 + int(x)
+                    self._mark_render_area_dirty(wx, int(ys[0]), wx, int(ys[-1]), light_only=True)
 
     def get_light_snapshot(self, rx: int):
         snapshot = self._light_snapshots.get(rx)
@@ -672,7 +709,10 @@ class ClientWorld:
                             self._emitter_versions[rx] = self._render_revision
                         continue
                     # self._track_bubbles(self.bubble_cells.setdefault(rx, set()), position, block)
-                    dirty_chunks.add(rx)
+                    if piston or moving is not None:
+                        dirty_chunks.add(rx)
+                    else:
+                        self._mark_render_area_dirty(x, y, x, y)
             for rx in dirty_chunks:
                 self._mark_render_chunk_dirty(rx)
             if piston:
@@ -713,7 +753,7 @@ class ClientWorld:
         rx = x // 16
         self._regions[rx][x % 16, y, z] = block
         # self._track_bubbles(self.bubble_cells.setdefault(rx, set()), position, block)
-        self._mark_render_chunk_dirty(rx)
+        self._mark_render_area_dirty(x, y, x, y)
 
     def finish_block_prediction(self, prediction_id: str) -> None:
         with self._chunk_state_lock:

@@ -7,7 +7,8 @@ uniform vec3 skyUpper, skyLower, sunColor;
 uniform float daylight, night, twilight, weather, cameraX, cameraY;
 uniform int environment;
 uniform float sunVisibility, moonVisibility, bloomStrength, moonPhase, moonIllumination;
-uniform float cloudTravel, rainbowStrength;
+uniform float cloudTravel, rainbowStrength, timeSeconds;
+uniform int detail;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
 
@@ -61,7 +62,12 @@ void main() {
         color=mix(color,sprite.rgb*1.2,sprite.a*moonVisibility*(1-weather));
     }
     vec2 stars=floor(pixel/3);
-    color+=step(.998,hash(stars))*pow(hash(stars+17),3)*night*(1-weather)*.65;
+    if(night>.001 && hash(stars)>.998) {
+        float seed=hash(stars+17);
+        float pulse=.86+.14*sin(timeSeconds*(.65+seed)+seed*97.);
+        color+=mix(vec3(.68,.82,1.),vec3(1.,.83,.64),hash(stars+23))
+               *pow(seed,2.)*night*(1.-weather)*.82*pulse;
+    }
     if(rainbowStrength>.001) {
         // Extend the original sky arc around the same center. The viewport
         // and world geometry naturally hide parts of the full circle.
@@ -92,9 +98,19 @@ void main() {
     cloudColor=mix(cloudColor,lunarCloud*(.70+.30*moonIllumination),night);
     cloudColor=mix(cloudColor,vec3(.23,.27,.33)*max(.22,daylight)*(.65+top*.35),weather*.94);
     // A warm edge on the sunward side of voxel clouds.
-    float edge=cloud*(1-voxelCloud(p+normalize(sunPosition-pixel+vec2(.01))/resolution*3.0).x);
+    vec2 towards=normalize((sunVisibility>.02?sunPosition:moonPosition)-pixel+vec2(.01))/resolution;
+    float edge=0.;
+    if(cloud>.01 && detail>0) {
+        edge=cloud*(1.-voxelCloud(p+towards*3.).x);
+        if(detail>1) {
+            float silver=1.-voxelCloud(p+towards*11.).x;
+            cloudColor+=warmth*silver*(.035+.13*twilight)*sunVisibility*(1.-weather);
+        }
+    }
     cloudColor+=warmth*edge*(.10+.15*twilight)*sunVisibility*(1-weather);
     cloudColor+=vec3(.10,.22,.47)*edge*moonVisibility*moonIllumination*.30*(1-weather);
     color=mix(color,cloudColor,cloud*.96);
+    // Stable sub-LSB dither limits banding along the twilight gradient.
+    color+=(fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))))-.5)/255.;
     fragmentColor=vec4(clamp(color,0,1),cloud*.94);
 }

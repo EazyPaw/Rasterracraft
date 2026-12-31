@@ -18,9 +18,9 @@ class RenderBackendError(RuntimeError):
 class RenderExtensions:
     # Inner block/precipitation hooks are already covered by their render
     # stages. Timing each one would perturb the hot loops being measured.
-    _HOT_HOOKS = frozenset({"block_texture", "block_section", "block_precompose", "block_animation", "precipitation"})
+    _HOT_HOOKS = frozenset({"block_texture", "block_batch", "block_section", "block_precompose", "block_animation", "precipitation"})
     STAGES = frozenset({"events", "sky", "requirements", "background", "terrain", "world",
-                        "overlay", "composite", "capture", "display_reset", "world_transform", "block_section", "pre_terrain", "block_texture", "precipitation", "block_precompose", "block_animation", "occluders", "player_occluder"})
+                        "overlay", "composite", "capture", "display_reset", "world_transform", "block_batch", "block_section", "pre_terrain", "block_texture", "precipitation", "block_precompose", "block_animation", "occluders", "player_occluder"})
 
     def __init__(self):
         self._stages = {stage: () for stage in self.STAGES}
@@ -78,7 +78,7 @@ class RenderExtensions:
                 started = perf_counter_ns() if profile else 0
                 try:
                     result = callback(render, *args)
-                    if stage in {"sky", "requirements", "composite", "capture", "world_transform", "block_section", "block_texture", "precipitation", "block_precompose", "block_animation"} and result is not None and result is not False:
+                    if stage in {"sky", "requirements", "composite", "capture", "world_transform", "block_batch", "block_section", "block_texture", "precipitation", "block_precompose", "block_animation"} and result is not None and result is not False:
                         return result
                 except RenderBackendError:
                     raise
