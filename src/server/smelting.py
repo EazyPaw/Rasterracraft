@@ -1,135 +1,75 @@
-# Commented and arranged by ChatGPT
+"""Furnace recipes and fuel rules."""
 
-import json
-import logging
-from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
+from collections.abc import Callable
+from math import isfinite
 
+from src.server.inventory import Inventory
 from src.server.item_class import ItemStack
-from src.server.materials import get_material_by_id
+from src.server.recipe_registry import (
+    Ingredient,
+    Recipe,
+    StackSpec,
+    as_ingredient,
+    recipes_of_type,
+    stack_factory,
+    valid_result,
+)
 
 
-RECIPES_ROOT = Path("data/minecraft/recipes")
-ITEM_TAGS_ROOT = Path("data/minecraft/tags/items")
+class SmeltingRecipe(Recipe):
+    def __init__(
+        self,
+        ingredient: Ingredient | StackSpec,
+        result: StackSpec | Callable[[ItemStack], ItemStack | None],
+        *,
+        cooking_time: int = 200,
+        experience: float = 0.0,
+    ) -> None:
+        if not isinstance(cooking_time, int) or cooking_time <= 0:
+            raise ValueError("Cooking time must be a positive tick count")
+        if not isfinite(experience) or experience < 0:
+            raise ValueError("Smelting experience must be finite and non-negative")
+        self.ingredient = as_ingredient(ingredient)
+        self.cooking_time = cooking_time
+        self.experience = experience
+        if callable(result) and not isinstance(result, type):
+            self._assemble = lambda stack: result(Inventory.copy_stack(stack)) if stack is not None else None
+        else:
+            static_result = stack_factory(result)
+            self._assemble = lambda stack: static_result()
+
+    def matches(self, stack: ItemStack) -> bool:
+        return self.ingredient.matches(stack)
+
+    def create_result(self, stack: ItemStack | None = None) -> ItemStack | None:
+        result = self._assemble(stack)
+        return Inventory.copy_stack(result) if valid_result(result) else None
 
 
-@dataclass(frozen=True)
-class SmeltingRecipe:
-    ingredient: object
-    result_id: str
-    cooking_time: int
-    experience: float
-
-    def create_result(self) -> ItemStack | None:
-        material = get_material_by_id(self.result_id)
-        if getattr(material, "name_id", "air") == "air":
-            return None
-        return ItemStack(material, 1)
-
-
-def _material_id(stack: ItemStack | None) -> str | None:
-    if stack is None or stack.is_empty():
-        return None
-    return getattr(stack.material, "name_id", None)
-
-
-def ingredient_matches(stack: ItemStack | None, ingredient) -> bool:
-    if isinstance(ingredient, list):
-        return any(ingredient_matches(stack, option) for option in ingredient)
-    if not isinstance(ingredient, dict) or stack is None or stack.is_empty():
-        return False
-
-    item_id = _material_id(stack)
-    expected = ingredient.get("item")
-    if expected:
-        return item_id == str(expected).removeprefix("minecraft:")
-
-    tag = str(ingredient.get("tag", "")).removeprefix("minecraft:")
-    if not tag:
-        return False
-    material_tags = {
-        getattr(value, "value", str(value))
-        for value in getattr(stack.material, "Tags", ())
-    }
-    if tag in material_tags:
-        return True
-    if item_id in load_item_tag(tag):
-        return True
-    if tag == "logs":
-        return bool(item_id and item_id.endswith("_log"))
-    if tag.endswith("_logs"):
-        return item_id == tag[:-1]
-    return False
-
-
-@lru_cache(maxsize=None)
-def load_item_tag(tag: str) -> frozenset[str]:
-    tag = str(tag).removeprefix("#").removeprefix("minecraft:")
-
-    def resolve(current: str, resolving: set[str]) -> set[str]:
-        current = current.removeprefix("#").removeprefix("minecraft:")
-        if current in resolving:
-            return set()
-        path = ITEM_TAGS_ROOT / f"{current}.json"
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return set()
-        resolving.add(current)
-        values: set[str] = set()
-        for entry in data.get("values", []):
-            if isinstance(entry, dict):
-                entry = entry.get("id", "")
-            entry = str(entry)
-            if entry.startswith("#"):
-                values.update(resolve(entry, resolving))
-            elif entry:
-                values.add(entry.removeprefix("minecraft:"))
-        resolving.discard(current)
-        return values
-
-    return frozenset(resolve(tag, set()))
-
-
-@lru_cache(maxsize=1)
 def load_smelting_recipes() -> tuple[SmeltingRecipe, ...]:
-    recipes: list[SmeltingRecipe] = []
-    for path in RECIPES_ROOT.glob("*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if data.get("type") != "minecraft:smelting":
-            continue
-        result = data.get("result", "minecraft:air")
-        if isinstance(result, dict):
-            result = result.get("id", result.get("item", "minecraft:air"))
-        recipes.append(
-            SmeltingRecipe(
-                ingredient=data.get("ingredient", {}),
-                result_id=str(result).removeprefix("minecraft:"),
-                cooking_time=max(1, int(data.get("cookingtime", 200))),
-                experience=max(0.0, float(data.get("experience", 0.0))),
-            )
-        )
-    logging.info("Loaded %d furnace recipes", len(recipes))
-    return tuple(recipes)
+    return recipes_of_type(SmeltingRecipe)
 
 
 def find_smelting_recipe(stack: ItemStack | None) -> SmeltingRecipe | None:
+    match = find_smelting_match(stack)
+    return match[0] if match is not None else None
+
+
+def find_smelting_match(stack: ItemStack | None) -> tuple[SmeltingRecipe, ItemStack] | None:
     if stack is None or stack.is_empty():
         return None
     for recipe in load_smelting_recipes():
-        if ingredient_matches(stack, recipe.ingredient):
-            return recipe
+        if recipe.matches(stack):
+            result = recipe.create_result(stack)
+            if result is not None:
+                return recipe, result
     return None
 
 
 def get_fuel_burn_time(stack: ItemStack | None) -> int:
-    item_id = _material_id(stack)
-    if not item_id:
+    if stack is None or stack.is_empty():
         return 0
+    item_id = stack.material.name_id
     explicit = {
         "lava_bucket": 20_000,
         "coal_block": 16_000,

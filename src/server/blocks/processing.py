@@ -17,14 +17,13 @@ class FurnaceInventory(Inventory):
         self.owner_block = furnace
 
     def can_place(self, slot, stack) -> bool:
-        from src.server.smelting import find_smelting_recipe, is_fuel
+        from src.server.smelting import find_smelting_match, is_fuel
 
         slot = int(slot)
         if stack is None or stack.is_empty():
             return True
         if slot == 0:
-            recipe = find_smelting_recipe(stack)
-            return recipe is not None and recipe.create_result() is not None
+            return find_smelting_match(stack) is not None
         if slot == 1:
             return is_fuel(stack)
         return False
@@ -278,6 +277,7 @@ class FURNACE(TickingContainerBlock):
         self.burn_time_total = 0
         self.cook_time = 0
         self.cook_time_total = 200
+        self._cooking_input = Inventory.copy_stack(self.inventory[0])
         self.stored_experience = 0.0
         self.stored_output_items = 0
         self._viewers = set()
@@ -308,6 +308,7 @@ class FURNACE(TickingContainerBlock):
         if not isinstance(nbt, dict):
             return
         restore_inventory(self.inventory, nbt.get("items", []))
+        self._cooking_input = Inventory.copy_stack(self.inventory[0])
         for key in (
             "burn_time",
             "burn_time_total",
@@ -377,8 +378,15 @@ class FURNACE(TickingContainerBlock):
         return packet
 
     def on_inventory_changed(self) -> None:
+        self._update_cooking_input()
         self._mark_contents_dirty()
         self.sync_viewers()
+
+    def _update_cooking_input(self) -> None:
+        source = self.inventory[0]
+        if not self._cooking_input.is_stackable_with(source, require_full_fit=False):
+            self._cooking_input = Inventory.copy_stack(source)
+            self.cook_time = 0
 
     def _set_lit(self, lit: bool) -> None:
         lit = bool(lit)
@@ -390,19 +398,9 @@ class FURNACE(TickingContainerBlock):
             world.schedule_light_recalculation(int(self.location.x) // 16)
         self.notify_state_changed()
 
-    def _can_smelt(self, recipe) -> bool:
-        if recipe is None:
-            return False
-        result = recipe.create_result()
-        if result is None:
-            return False
+    def _can_smelt(self, result) -> bool:
         output = self.inventory[2]
-        if output.is_empty():
-            return True
-        return (
-            output.is_stackable_with(result, require_full_fit=False)
-            and output.amount + result.amount <= output.max_stack_size
-        )
+        return output.is_empty() or output.is_stackable_with(result)
 
     def _consume_fuel(self) -> int:
         from src.server.item_class import EmptyItemStack, ItemStack
@@ -424,12 +422,9 @@ class FURNACE(TickingContainerBlock):
         self.burn_time_total = burn_time
         return burn_time
 
-    def _finish_smelt(self, recipe) -> None:
+    def _finish_smelt(self, recipe, result) -> None:
         from src.server.item_class import EmptyItemStack
 
-        result = recipe.create_result()
-        if result is None:
-            return
         source = self.inventory[0]
         output = self.inventory[2]
         source.reduce_amount(1)
@@ -439,11 +434,11 @@ class FURNACE(TickingContainerBlock):
             self.inventory[2] = result
         else:
             output.amount += result.amount
-        self.stored_experience += float(recipe.experience) * result.amount
+        self.stored_experience += recipe.experience
         self.stored_output_items += result.amount
 
     def tick_server(self) -> None:
-        from src.server.smelting import find_smelting_recipe
+        from src.server.smelting import find_smelting_match
 
         old_state = (
             self.burn_time,
@@ -455,19 +450,21 @@ class FURNACE(TickingContainerBlock):
         if self.burn_time > 0:
             self.burn_time -= 1
 
-        recipe = find_smelting_recipe(self.inventory[0])
-        can_smelt = self._can_smelt(recipe)
-        if recipe is not None:
-            self.cook_time_total = recipe.cooking_time
+        self._update_cooking_input()
+        match = find_smelting_match(self.inventory[0])
+        if match is not None:
+            self.cook_time_total = match[0].cooking_time
+            if not self._can_smelt(match[1]):
+                match = None
 
-        if self.burn_time <= 0 and can_smelt:
+        if self.burn_time <= 0 and match is not None:
             self._consume_fuel()
 
-        if self.burn_time > 0 and can_smelt:
+        if self.burn_time > 0 and match is not None:
             self.cook_time += 1
             if self.cook_time >= self.cook_time_total:
                 self.cook_time = 0
-                self._finish_smelt(recipe)
+                self._finish_smelt(*match)
         else:
             self.cook_time = max(0, self.cook_time - 2)
 

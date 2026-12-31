@@ -22,6 +22,7 @@ class Material:
     name_space_key = "minecraft"
     attribute_modifiers = ()
     Tags = ()
+    crafting_remainder: str | None = None
     enchantment_glint = False
     tooltip_color = None
 

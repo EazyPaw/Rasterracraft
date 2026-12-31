@@ -24,6 +24,7 @@ class CRAFTING_TABLE(Block):
         server = getattr(getattr(self.location, "world", None), "server", None)
         if server is None:
             return False
+        player.crafting_table = self
         player.sync_inventory()
         server.send_client_socket(
             player,

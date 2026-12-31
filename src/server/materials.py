@@ -1846,6 +1846,7 @@ class BUCKET(Material):
 
 @register_material
 class WATER_BUCKET(Material):
+    crafting_remainder = "bucket"
     name_id = "water_bucket"
     name = "item.bucketWater.name"
     _texture_path = "items.bucket_water"
@@ -1875,6 +1876,7 @@ class LAVA_BUCKET(WATER_BUCKET):
 
 @register_material
 class MILK_BUCKET(Food):
+    crafting_remainder = "bucket"
     name_id = "milk_bucket"
     name = "item.milk.name"
     _texture_path = "items.bucket_milk"

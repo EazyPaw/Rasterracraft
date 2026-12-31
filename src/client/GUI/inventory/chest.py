@@ -139,9 +139,6 @@ class Chest(Backpack):
                 return "chest", index
         return None
 
-    def _refresh_crafting(self):
-        return None
-
     def _draw_equipment(self):
         return None
 

@@ -43,7 +43,7 @@ def _set_inventory_cursor(client: "Client", cursor) -> None:
             gui.dragging_item = cursor
 
 
-def _set_crafting_grid(client: "Client", payload) -> None:
+def _set_crafting_grid(client: "Client", payload, size=None, result=None) -> None:
     player = client.client_player
     if player is None:
         return
@@ -53,9 +53,11 @@ def _set_crafting_grid(client: "Client", payload) -> None:
     for gui in vars(game_mode).values():
         if hasattr(gui, "crafting_slots"):
             restore_inventory(gui.crafting_slots, payload)
-            refresh = getattr(gui, "_refresh_crafting", None)
-            if refresh is not None:
-                refresh()
+            gui.crafting_result = None
+            if size == gui.crafting_columns == gui.crafting_rows and result is not None:
+                stack = payload_to_stack(result)
+                if not stack.is_empty():
+                    gui.crafting_result = stack
 
 
 def _set_equipment(player, payload) -> None:
@@ -214,7 +216,9 @@ def _handle_teleport(packet: dict, client: "Client") -> None:
             restore_inventory(client.client_player.inventory, packet["inventory"])
         _set_equipment(client.client_player, packet.get("equipment"))
         if "crafting" in packet:
-            _set_crafting_grid(client, packet["crafting"])
+            _set_crafting_grid(
+                client, packet["crafting"], packet.get("crafting_size"), packet.get("crafting_result")
+            )
         if "cursor" in packet:
             cursor = payload_to_stack(packet["cursor"])
             _set_inventory_cursor(client, cursor)
@@ -500,7 +504,9 @@ def _handle_inventory_update(packet: dict, client: "Client") -> None:
             restore_inventory(player.inventory, inventory)
             _set_inventory_cursor(client, cursor)
         _set_equipment(player, packet.get("equipment"))
-        _set_crafting_grid(client, packet.get("crafting", []))
+        _set_crafting_grid(
+            client, packet.get("crafting", []), packet.get("crafting_size"), packet.get("crafting_result")
+        )
         for key in (
             "health",
             "absorption_amount",

@@ -99,6 +99,7 @@ class Player(Entity):
             for slot in ("offhand", "head", "chest", "legs", "feet")
         }
         self.crafting_grid = Inventory(9)
+        self.crafting_table = None
         self.cursor_stack = EmptyItemStack()
         self.saved_hotbars = [Inventory(9) for _ in range(9)]
 
@@ -263,6 +264,8 @@ class Player(Entity):
 
     def inventory_packet(self) -> dict:
         self.refresh_attribute_modifiers()
+        crafting_size = self._crafting_menu_size()
+        match = self._crafting_match(crafting_size, crafting_size)
         return {
             "__class__": "InventoryUpdate",
             "inventory": serialize_inventory(self.inventory),
@@ -270,6 +273,8 @@ class Player(Entity):
                 slot: stack_to_payload(stack) for slot, stack in self.equipment.items()
             },
             "crafting": serialize_inventory(self.crafting_grid),
+            "crafting_size": crafting_size,
+            "crafting_result": stack_to_payload(match.result) if match else None,
             "cursor": stack_to_payload(self.cursor_stack),
             "selected_slot": int(self.selected_slot),
             "health": float(self.health),
@@ -1871,8 +1876,7 @@ class Player(Entity):
         if callable(callback) and amount > 0:
             callback(int(slot), int(amount), self)
 
-    @staticmethod
-    def _container_slot_valid(container, slot) -> bool:
+    def _container_slot_valid(self, container, slot) -> bool:
         if container is None:
             return False
         if isinstance(container, dict):
@@ -1881,7 +1885,8 @@ class Player(Entity):
             slot = int(slot)
         except (TypeError, ValueError):
             return False
-        return 0 <= slot < len(container)
+        size = self._crafting_menu_size() ** 2 if container is self.crafting_grid else len(container)
+        return 0 <= slot < size
 
     @staticmethod
     def _container_get(container, slot) -> ItemStack:
@@ -1997,7 +2002,9 @@ class Player(Entity):
         if source_container_id != "inventory":
             return None, ()
         if screen == "crafting_table":
-            return self.crafting_grid, tuple(range(9))
+            if self._crafting_menu_size() == 3:
+                return self.crafting_grid, tuple(range(9))
+            return None, ()
         if screen == "inventory":
             stack = self.inventory[source_slot]
             equipment_slot = self._equipment_slot_for_stack(stack)
@@ -2046,15 +2053,12 @@ class Player(Entity):
         except (TypeError, ValueError):
             self.sync_inventory()
             return
-        crafting_size = 9 if screen == "crafting_table" else 4
-        if not isinstance(source, Inventory) or not 0 <= source_slot < len(source):
+        crafting_size = self._crafting_menu_size() ** 2 if source is self.crafting_grid else 0
+        if not isinstance(source, Inventory) or not self._container_slot_valid(source, source_slot):
             self.sync_inventory()
             return
         if not self._container_can_take(source, source_slot):
             self._container_changed(source)
-            self.sync_inventory()
-            return
-        if source_container_id == "crafting" and source_slot >= crafting_size:
             self.sync_inventory()
             return
         reference = source[source_slot]
@@ -2133,7 +2137,7 @@ class Player(Entity):
                 return
         else:
             slot = int(slot)
-            if not 0 <= slot < len(container):
+            if not self._container_slot_valid(container, slot):
                 return
         if not self._container_can_take(container, slot):
             self._container_changed(container)
@@ -2171,71 +2175,77 @@ class Player(Entity):
         self._click_container(self.crafting_grid, slot, button)
         self.sync_inventory()
 
-    def crafting_take(self, width: int = 2, height: int = 2) -> None:
-        from src.server.crafting import find_recipe
-
+    def _crafting_menu_size(self) -> int:
+        table = self.crafting_table
+        if table is None:
+            return 2
+        location = table.location
         if (
-            width not in (2, 3)
-            or height not in (2, 3)
-            or width * height > len(self.crafting_grid)
+            location is not None
+            and location.world is self.world
+            and self.can_reach_block(int(location.x), int(location.y), int(location.z))
+            and self.world.get_block(location) is table
         ):
-            self.sync_inventory()
-            return
-        match = find_recipe(list(self.crafting_grid)[: width * height], width, height)
-        if match is None:
-            self.sync_inventory()
-            return
-        result, inputs = match
-        cursor = self.cursor_stack
-        if cursor.is_empty():
-            self.cursor_stack = ItemStack(result.material, result.amount, result.nbt)
-        elif cursor.material == result.material and cursor.nbt == result.nbt:
-            if cursor.amount + result.amount > cursor.max_stack_size:
-                self.sync_inventory()
-                return
-            cursor.amount += result.amount
-        else:
-            self.sync_inventory()
-            return
-        self._consume_recipe(inputs)
+            return 3
+        return 0
+
+    def _crafting_match(self, width: int, height: int):
+        from src.server.crafting import find_crafting_match
+
+        if width == height and width in (2, 3) and width == self._crafting_menu_size():
+            return find_crafting_match(
+                list(self.crafting_grid)[: width * height], width, height, world=self.world
+            )
+        return None
+
+    def crafting_take(self, width: int = 2, height: int = 2) -> None:
+        match = self._crafting_match(width, height)
+        if match is not None:
+            cursor = self.cursor_stack
+            if cursor.is_empty():
+                self.cursor_stack = match.result
+                self._consume_recipe(match)
+            elif cursor.is_stackable_with(match.result):
+                cursor.amount += match.result.amount
+                self._consume_recipe(match)
         self.sync_inventory()
 
-    def _consume_recipe(self, inputs):
-        from src.server.materials import BUCKET
-        for index in inputs:
+    def _consume_recipe(self, match):
+        for index, amount in match.consumption.items():
             ingredient = self.crafting_grid[index]
-            milk = ingredient.material.name_id == "milk_bucket"
-            ingredient.reduce_amount(1)
+            remainder = match.remainders.get(index)
+            ingredient.reduce_amount(amount)
             if ingredient.is_empty():
-                self.crafting_grid[index] = ItemStack(BUCKET()) if milk else EmptyItemStack()
+                self.crafting_grid[index] = remainder if remainder is not None else EmptyItemStack()
+            elif remainder is not None:
+                if ingredient.is_stackable_with(remainder):
+                    ingredient.amount += remainder.amount
+                else:
+                    self.give_item_stack(remainder, sync=False)
+                    if not remainder.is_empty():
+                        self.drop_item_stack(remainder, pickup_delay=40)
 
     def crafting_quick_take(self, width: int = 2, height: int = 2) -> None:
-        from src.server.crafting import find_recipe
-
-        if (
-            width not in (2, 3)
-            or height not in (2, 3)
-            or width * height > len(self.crafting_grid)
-        ):
-            self.sync_inventory()
-            return
         slots = self.PLAYER_JAVA_RECEIVE_ORDER
-        while True:
-            match = find_recipe(
-                list(self.crafting_grid)[: width * height], width, height
-            )
-            if match is None:
+        match = self._crafting_match(width, height)
+        first = match
+        while match is not None and first is not None:
+            result = match.result
+            if match.recipe is not first.recipe or not first.result.is_stackable_with(
+                result, require_full_fit=False
+            ):
                 break
-            result, inputs = match
             if self.inventory.capacity_for(result, slots) < result.amount:
                 break
             moving = Inventory.copy_stack(result)
             if self.inventory.insert_stack(moving, slots) != result.amount:
                 break
-            self._consume_recipe(inputs)
+            self._consume_recipe(match)
+            match = self._crafting_match(width, height)
         self.sync_inventory()
 
     def crafting_close(self) -> None:
+        self.crafting_table = None
         for index in range(len(self.crafting_grid)):
             stack = self.crafting_grid[index]
             if stack.is_empty():
@@ -2265,7 +2275,7 @@ class Player(Entity):
                 slot = int(slot)
             except (TypeError, ValueError):
                 continue
-            if 0 <= slot < len(container) and slot not in valid:
+            if self._container_slot_valid(container, slot) and slot not in valid:
                 valid.append(slot)
         if not self.cursor_stack.is_empty() and valid:
             if button == 1:

@@ -3,7 +3,7 @@ import pygame
 
 from src.client.GUI.inventory.backpack import Backpack
 from src.server.inventory import restore_inventory
-from src.server.smelting import find_smelting_recipe, is_fuel
+from src.server.smelting import is_fuel
 
 
 class Furnace(Backpack):
@@ -76,9 +76,6 @@ class Furnace(Backpack):
                 return "furnace", index
         return None
 
-    def _refresh_crafting(self):
-        return None
-
     def _slot_capacity(self, slot, source=None):
         if self._is_crafting_slot(slot):
             source = self.dragging_item if source is None else source
@@ -87,10 +84,6 @@ class Furnace(Backpack):
             index = slot[1]
             if index == 2:
                 return 0
-            if index == 0:
-                recipe = find_smelting_recipe(source)
-                if recipe is None or recipe.create_result() is None:
-                    return 0
             if index == 1 and not is_fuel(source):
                 return 0
         return super()._slot_capacity(slot, source)

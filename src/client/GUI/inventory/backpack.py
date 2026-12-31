@@ -27,7 +27,6 @@ import pygame
 from src.client.GUI.gui import GUI
 from src.client.GUI.inventory.item_tooltip import ItemTooltip
 from src.server.item_class import EmptyItemStack, ItemStack
-from src.server.crafting import find_recipe
 from src.server.utils import reverse_search_dict
 
 
@@ -92,7 +91,6 @@ class Backpack(GUI):
             for _ in range(self.crafting_columns * self.crafting_rows)
         ]
         self.crafting_result = None
-        self.crafting_inputs = []
         self._pressed_keys = set()
         self._equipment_icon_cache = {}
 
@@ -222,16 +220,6 @@ class Backpack(GUI):
         )
         return positions, output
 
-    def _refresh_crafting(self):
-        match = find_recipe(
-            self.crafting_slots, self.crafting_columns, self.crafting_rows
-        )
-        if match is None:
-            self.crafting_result = None
-            self.crafting_inputs = []
-        else:
-            self.crafting_result, self.crafting_inputs = match
-
     def _craft_slot_at_pos(self, pos):
         positions, output = self._craft_positions()
         size = self.slot_size * self.render.gui_scale
@@ -278,7 +266,6 @@ class Backpack(GUI):
             self._left_click_slot(target)
         else:
             self._right_click_slot(target)
-        self._refresh_crafting()
 
     def _draw_crafting_stack(self, stack, pos):
         if self._is_empty(stack):
@@ -308,7 +295,6 @@ class Backpack(GUI):
             )
 
     def _draw_crafting(self):
-        self._refresh_crafting()
         positions, output = self._craft_positions()
         hovered_target = self._craft_slot_at_pos(
             (self.render.mouse_x, self.render.mouse_y)
@@ -1176,7 +1162,7 @@ class Backpack(GUI):
         for index, stack in enumerate(self.crafting_slots):
             if not self._is_empty(stack):
                 self.crafting_slots[index] = self._empty_stack()
-        self._refresh_crafting()
+        self.crafting_result = None
         self._reset_drag()
         self._pressed_keys.clear()
         if not self._is_empty(self.dragging_item):

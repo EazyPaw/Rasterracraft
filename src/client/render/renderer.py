@@ -1443,7 +1443,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
         if _math.hypot(entity.x - player.x, entity.y - player.y) >= max_distance:
             return
 
-        label = Text(entity.name)
+        label = Text(entity.name, getattr(entity, "name_tag_color", (255, 255, 255)))
         font_size = max(1, round(self.block_size * 0.24))
         padding = max(1, round(self.block_size * 0.0267))
         width, height = self.get_font(font_size).size(label.to_plain_string())

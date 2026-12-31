@@ -73,7 +73,8 @@ class Cape(BodyPart):
             self.reset()
             return
         dt, dx, dy = (sample[i] - last[i] for i in range(3))
-        if abs(dx) > 2 or abs(dy) > 2:
+        # A low frame rate can put several blocks of normal fall in one frame.
+        if abs(dx) > 2 or abs(dy) > max(2., 96 * dt):
             self.reset()
             return
         # Swing through the space behind the torso instead of snapping across it.
@@ -84,7 +85,7 @@ class Cape(BodyPart):
     def advance(self, dt, forward, up, age, stride):
         # Verlet integration in the shoulder frame. Changes of frame velocity
         # cause a transient kick, while relative airflow supplies sustained drag.
-        wind = V(max(-2., min(8., forward)), max(-5., min(6., up))) * 16
+        wind = V(forward, up) * 16
         self.remainder += dt
         self.phase = age
         while self.remainder >= STEP - 1e-9:
@@ -93,8 +94,12 @@ class Cape(BodyPart):
 
     def _step(self, wind, age, stride):
         points = self.points
-        impulse = (wind - self.flow) * (.43 * STEP)
-        self.flow = wind
+        # Spread sudden velocity changes over the fabric's response time.
+        # This keeps a hard landing from folding the entire sheet in one step.
+        change = (wind - self.flow) * (1 - math.exp(-STEP * 24))
+        self.flow += change
+        impulse = change * (.43 * STEP)
+        wind = self.flow
         run = max(0., wind.x / 90)
         for i in range(1, LINKS + 1):
             t = i / LINKS
@@ -107,6 +112,12 @@ class Cape(BodyPart):
             pressure = run * (75 + 125 * t) * gust
             force = V(40 + 12 * math.sin(age * 2.4) + pressure, 530 - pressure * .78)
             force += wind * (6 + 3 * t)
+            # Air flowing around the shoulders pushes the folding cloth clear
+            # of the head. Farther along the sheet the flow is vertical again.
+            if wind.y < 0:
+                force.x += -wind.y * 5 * (1 - t)**4
+            if point.x < 0:
+                force.x -= point.x * 400
             point += motion * (1 - STEP * 10.5) + impulse + force * (STEP * STEP)
 
         # Limit sharp kinks during a hard stop or landing.
@@ -126,9 +137,10 @@ class Cape(BodyPart):
         for i in range(1, LINKS + 1):
             parent = points[i - 1]
             delta = points[i] - parent
-            # Keep slack behind the torso, allowing the free end to curl back.
-            delta.x = max(-parent.x, -.55 * length, delta.x)
-            delta.y = max(.12 * length, delta.y)
+            # Only length is constrained. Links can pass through horizontal
+            # and point straight up in sustained free fall.
+            if not delta.length_squared():
+                delta = self.previous[i] - self.previous[i - 1]
             delta.scale_to_length(length)
             points[i] = parent + delta
 
@@ -136,7 +148,8 @@ class Cape(BodyPart):
         """Project the bent centreline and each local cross section into view."""
         side = self.side
         end = self.points[-1]
-        pitch = math.atan2(end.x, end.y)
+        # Use a continuous orientation through the +/- pi seam above the head.
+        pitch = math.atan2(abs(end.x), end.y)
         lift = min(1., max(0., (pitch - .22) / .69))
         opened = lift * lift * (3 - 2 * lift)
         lean = math.radians(self.lean)
@@ -150,8 +163,8 @@ class Cape(BodyPart):
             t = row / 16
             local = directions[min(LINKS - 1, row * LINKS // 16)]
             if row:
-                theta = (directions[(row - 1) * LINKS // 16] + tilt) * self.turn
-                centre = centre + V(-math.sin(theta), math.cos(theta))
+                theta = directions[(row - 1) * LINKS // 16] + tilt
+                centre = centre + V(-self.turn * math.sin(theta), math.cos(theta))
             # The cloth gathers into a point at the neck. Local twist and
             # ripples change both the width and the relative lead of the edges.
             wave = 8.5 * t - self.phase * 2.3
@@ -160,8 +173,8 @@ class Cape(BodyPart):
             slack = (1 - opened) * math.sqrt(t)
             wrinkle = slack * (.5 * math.sin(wave) + .22 * math.sin(ripple))
             wrinkle += opened * t * (.53 * math.sin(flap) + .23 * math.sin(1.65 * flap))
-            twist = .22 * (local - pitch) + .16 * opened * t * math.sin(flap + 1)
-            normal_angle = (pitch + tilt + twist) * self.turn
+            twist = .22 * math.sin(local - pitch) + .16 * opened * t * math.sin(flap + 1)
+            normal_angle = (pitch + tilt + twist) * side
             normal = V(math.cos(normal_angle), math.sin(normal_angle))
             axis = centre - normal * (self.turn * wrinkle)
             width = opened * (8.4 + .85 * math.sin(flap)) * t

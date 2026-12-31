@@ -32,7 +32,7 @@ _contexts: dict[str, ModContext] = {}
 MISSING = object()
 
 
-def registration_context(cls: type) -> ModContext | None:
+def registration_context(cls: type | Callable[..., object]) -> ModContext | None:
     # Importing a builtin while importing a Mod must not transfer its ownership.
     module = cls.__module__
     ctx = current_context.get()
@@ -44,7 +44,9 @@ def registration_context(cls: type) -> ModContext | None:
     return None
 
 
-def register_value(mapping: MutableMapping[K, V], key: K, value: V, cls: type) -> None:
+def register_value(
+    mapping: MutableMapping[K, V], key: K, value: V, cls: type | Callable[..., object]
+) -> None:
     existing = mapping.get(key, MISSING)
     if existing is not MISSING and existing is not value and existing != value:
         raise ValueError(f"Duplicate registration: {key}")
