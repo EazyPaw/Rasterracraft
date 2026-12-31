@@ -278,6 +278,7 @@ class World:
         # 每次方块变动都会影响整区块光照。把同一 tick 的变动合并处理，
         # 避免重力/流体连锁时反复重算并发送相同的大型光照包。
         self._pending_light_recalc_chunks: set[int] = set()
+        self._pending_light_sync_chunks: set[int] = set()
         self._light_recalc_lock = threading.RLock()
         # Java 1.13 bubble columns are disabled.
         # self._bubble_ticks = {}
@@ -505,82 +506,79 @@ class World:
     def recalculate_light_for_chunks(
         self, chunk_rxs: set[int], padding: int = 1
     ) -> set[int]:
-        if not chunk_rxs:
-            return set()
-
-        loaded_rxs = sorted(
-            {
-                candidate
-                for rx in chunk_rxs
-                for candidate in range(int(rx) - padding, int(rx) + padding + 1)
-                if candidate in self.regions
-            }
-        )
-        if not loaded_rxs:
-            return set()
-
-        spans: list[list[int]] = []
-        for rx in loaded_rxs:
-            if not spans or rx != spans[-1][-1] + 1:
-                spans.append([rx])
-            else:
-                spans[-1].append(rx)
+        from src.server.light_manager import light_chunk_spans
 
         changed_chunks: set[int] = set()
-        for span in spans:
+        for span in light_chunk_spans(self.regions, map(int, chunk_rxs), padding):
             changed_chunks.update(self._recalculate_light_span(span))
         return changed_chunks
 
-    def schedule_light_recalculation(self, rx: int) -> None:
+    def schedule_light_recalculation(self, rx: int, *, block_synced: bool = False) -> None:
         """记录一次方块变动，留待当前 tick 末尾合并更新光照。"""
+        rx = int(rx)
         with self._light_recalc_lock:
-            self._pending_light_recalc_chunks.add(int(rx))
+            self._pending_light_recalc_chunks.add(rx)
+            if not block_synced:
+                self._pending_light_sync_chunks.add(rx)
 
     def flush_light_updates(self) -> set[int]:
-        """重算当前 tick 累积的光照，并只同步实际变化的区块。"""
+        """Update gameplay light and sync clients missing the inputs to predict it."""
+        from src.server.light_manager import light_chunk_spans
+
         with self._light_recalc_lock:
             if not self._pending_light_recalc_chunks:
                 return set()
             pending_chunks = self._pending_light_recalc_chunks
+            sync_chunks = self._pending_light_sync_chunks
             self._pending_light_recalc_chunks = set()
+            self._pending_light_sync_chunks = set()
 
-        changed_chunks = self.recalculate_light_for_chunks(pending_chunks)
-        if changed_chunks:
-            self.send_light_updates(changed_chunks)
+        changed_chunks: set[int] = set()
+        for span in light_chunk_spans(self.regions, pending_chunks):
+            changed = self._recalculate_light_span(span)
+            changed_chunks.update(changed)
+            inputs = {
+                rx for rx in range(span[0] - 1, span[-1] + 2) if rx in self.regions
+            }
+            needs_sync = sync_chunks.intersection(span)
+            edits = pending_chunks.intersection(span)
+            for player in tuple(self.server.players):
+                if player.world is not self:
+                    continue
+                loaded = set(player.loading_regions)
+                if inputs.issubset(loaded):
+                    if needs_sync and changed:
+                        self.send_light_updates(changed, (player,))
+                    continue
+                corrections = changed & loaded
+                # At a streaming edge a client may relight cells whose
+                # unchanged light still depends on an unseen chunk.
+                for rx in edits & loaded:
+                    corrections.update({rx - 1, rx, rx + 1} & loaded & inputs)
+                if corrections:
+                    self.send_light_updates(corrections, (player,))
         return changed_chunks
 
     def _recalculate_light_span(self, chunk_rxs: list[int]) -> set[int]:
-        from src.server.light_manager import calculate_light_layers_2d
+        from src.server.light_manager import calculate_chunk_light_span
 
-        if not chunk_rxs:
-            return set()
-
-        chunks = [self.regions[rx] for rx in chunk_rxs]
-        chunk_width = chunks[0].region_array.shape[0]
-        height = chunks[0].region_array.shape[1]
-        ext_width = chunk_width * len(chunks)
-        ext_region = np.empty((ext_width, height, 2), dtype=Block)
-
-        for index, chunk in enumerate(chunks):
-            start_x = index * chunk_width
-            ext_region[start_x : start_x + chunk_width, :, :] = chunk.region_array
-
-        ext_sky, ext_block = calculate_light_layers_2d(ext_region, has_sky=self.attribute.HAS_SKY)
-
+        regions = {
+            rx: chunk.region_array
+            for rx in range(chunk_rxs[0] - 1, chunk_rxs[-1] + 2)
+            if (chunk := self.regions.get(rx)) is not None
+        }
         changed_chunks: set[int] = set()
-        for index, chunk in enumerate(chunks):
-            start_x = index * chunk_width
-            new_sky = ext_sky[start_x : start_x + chunk_width, :].copy()
-            new_block = ext_block[start_x : start_x + chunk_width, :].copy()
-
+        for rx, (new_sky, new_block) in calculate_chunk_light_span(
+            regions, chunk_rxs, has_sky=self.attribute.HAS_SKY
+        ).items():
+            chunk = self.regions[rx]
             if not np.array_equal(chunk.sky_light_array, new_sky) or not np.array_equal(
                 chunk.block_light_array, new_block
             ):
                 changed_chunks.add(chunk.x)
+                chunk.sky_light_array = new_sky
+                chunk.block_light_array = new_block
                 chunk.invalidate_packet_cache()
-
-            chunk.sky_light_array = new_sky
-            chunk.block_light_array = new_block
 
         return changed_chunks
 
@@ -1116,6 +1114,8 @@ class World:
         z: int = None,
         send_packet: bool = True,
         block_update: bool = True,
+        *,
+        block_sync_pending: bool = False,
     ):
         """
         设置某位置的方块
@@ -1125,6 +1125,7 @@ class World:
         :param y: 传入Location 无需填写
         :param z: 传入Location 无需填写
         :param send_packet: 是否发送数据包，默认为 True
+        :param block_sync_pending: 调用方通过独立的方块数据包同步变更
         :return:
         """
         x, y, z = decide_x_or_loc(x_loc, y, z)
@@ -1152,9 +1153,10 @@ class World:
             self.mark_chunk_dirty(chunk.x)
         if not self.structure_build_mode and explosion_changes is None:
             self.schedule_fluid_around(x, y, z)
-        if old_block.get_light_state() != block.get_light_state():
-            if explosion_changes is None:
-                self.schedule_light_recalculation(chunk.x)
+        if explosion_changes is None and old_block.get_light_state() != block.get_light_state():
+            self.schedule_light_recalculation(
+                chunk.x, block_synced=send_packet or block_sync_pending
+            )
         if send_packet and explosion_changes is None:
             for player in self.server.players:
                 if player.world is self and player.is_loading_position(x, y, z):
@@ -1511,7 +1513,10 @@ class World:
             for player in self.server.players:
                 if player.world is self and player.is_loading_position(x, y, z):
                     self.server.send_client_socket(player, location, "BreakBlock")
-        self.set_block(AIR(), x, y, z, send_packet=False, block_update=block_update)
+        self.set_block(
+            AIR(), x, y, z, send_packet=False, block_update=block_update,
+            block_sync_pending=notify_clients,
+        )
         return experience
 
     def is_chunk_loaded(self, x):

@@ -650,8 +650,6 @@ class Server:
                     "Forward",
                 )
         finish_section("time_sync")
-        self.load_chunks()
-        finish_section("chunks")
         for world in self.worlds.values():
             world.tick_fluids()
         finish_section("fluids")
@@ -673,6 +671,9 @@ class Server:
         for world in self.worlds.values():
             world.flush_light_updates()
         finish_section("lighting")
+        # Chunk snapshots must include light from edits made earlier this tick.
+        self.load_chunks()
+        finish_section("chunks")
         if self.server_ticks % self.chunk_unload_interval_ticks == 0:
             self.unload_far_chunks()
         finish_section("unload")

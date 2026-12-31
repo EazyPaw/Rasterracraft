@@ -1,5 +1,6 @@
 # Commented and arranged by ChatGPT
 from collections import deque
+from collections.abc import Collection, Iterable, Mapping
 from typing import List, Tuple, cast
 
 import numpy as np
@@ -7,27 +8,62 @@ import numpy as np
 from src.server.block_class import Block
 
 
-_SOLID = np.frompyfunc(lambda block: bool(block.solid), 1, 1)
-_ATTENUATION = np.frompyfunc(lambda block: int(block.light_attenuation), 1, 1)
-_LIGHT_SOURCE = np.frompyfunc(lambda block: int(block.light_source), 1, 1)
+def _light_inputs(front: Block, back: Block) -> tuple[bool, int, int]:
+    return (
+        bool(front.solid),
+        int(front.light_attenuation),
+        int(front.light_source) + int(back.light_source),
+    )
+
+
+_LIGHT_INPUTS = np.frompyfunc(_light_inputs, 2, 3)
+
+
+def light_chunk_spans(
+    regions: Collection[int], dirty_chunks: Iterable[int], padding: int = 1,
+) -> list[list[int]]:
+    affected = {
+        candidate
+        for rx in dirty_chunks
+        for candidate in range(rx - padding, rx + padding + 1)
+        if candidate in regions
+    }
+    spans: list[list[int]] = []
+    for rx in sorted(affected):
+        if not spans or rx != spans[-1][-1] + 1:
+            spans.append([])
+        spans[-1].append(rx)
+    return spans
+
+
+def calculate_chunk_light_span(
+    regions: Mapping[int, np.ndarray], span: list[int], *, has_sky: bool,
+) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    # Read an extra chunk at each end so relighting a neighbor retains the
+    # light it receives from the other side of the span.
+    inputs = [rx for rx in range(span[0] - 1, span[-1] + 2) if rx in regions]
+    blocks = np.concatenate([regions[rx] for rx in inputs], axis=0)
+    sky, block = calculate_light_layers_2d(blocks, has_sky=has_sky)
+    width = regions[span[0]].shape[0]
+    result = {}
+    for rx in span:
+        start = (rx - inputs[0]) * width
+        result[rx] = (sky[start:start + width].copy(), block[start:start + width].copy())
+    return result
 
 
 def calculate_light_layers_2d(
     region_array: np.ndarray, *, has_sky: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    layer0 = region_array[:, :, 0]
-    layer1 = region_array[:, :, 1]
-    solid = _SOLID(layer0).astype(np.bool_)
-    attenuation = _ATTENUATION(layer0).astype(np.int16)
-    source0 = _LIGHT_SOURCE(layer0).astype(np.int16)
-    source1 = _LIGHT_SOURCE(layer1).astype(np.int16)
-
-    sky_exposed = ~np.logical_or.accumulate(solid[:, ::-1], axis=1)[:, ::-1]
+    solid, attenuation, emission = _LIGHT_INPUTS(region_array[:, :, 0], region_array[:, :, 1])
+    solid = solid.astype(np.bool_)
+    attenuation = attenuation.astype(np.int16)
 
     light = np.zeros((2, *solid.shape), dtype=np.int16)
     if has_sky:
+        sky_exposed = ~np.logical_or.accumulate(solid[:, ::-1], axis=1)[:, ::-1]
         light[0, sky_exposed] = 15
-    light[1] = np.minimum(15, source0 + source1)
+    light[1] = np.minimum(15, emission.astype(np.int16))
 
     while True:
         propagating = np.where(light > 1, light, 0)

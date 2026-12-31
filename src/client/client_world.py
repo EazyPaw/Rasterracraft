@@ -18,6 +18,7 @@ from src.client.client_entity import ClientEntity
 from src.client.bossbar import BossBarOverlay
 from src.server.block_class import Block
 from src.server.blocks import AIR, PairedBlock, get_block_by_id
+from src.server.light_manager import calculate_chunk_light_span, light_chunk_spans
 from src.server.location import Location, decide_x_or_loc
 from src.server.biome import get_precipitation_type
 
@@ -71,6 +72,7 @@ class ClientWorld:
         self._chunk_load_versions: dict[int, int] = {}
         self._light_update_epochs: dict[int, int] = {}
         self._chunk_load_light_epochs: dict[int, int] = {}
+        self._pending_light_chunks: set[int] = set()
         self._chunk_load_counter = 0
         self._pending_chunk_block_updates: dict[
             int, dict[tuple[int, int, int], Block]
@@ -140,17 +142,18 @@ class ClientWorld:
             if int(packet.get("format", 1)) == 2:
                 self._load_compact_chunk(rx, packet["payload"], load_version)
             else:
-                self.load_chunk(rx, packet["region_array"], load_version)
-                if "light_array" in packet:
-                    self.load_lights(
-                        rx,
-                        packet["light_array"],
-                        packet.get("sky_light_array"),
-                        packet.get("block_light_array"),
-                        load_version,
-                    )
-                if "biome_array" in packet:
-                    self.load_biomes(rx, packet["biome_array"], load_version)
+                with self._chunk_state_lock:
+                    self.load_chunk(rx, packet["region_array"], load_version)
+                    if "light_array" in packet:
+                        self.load_lights(
+                            rx,
+                            packet["light_array"],
+                            packet.get("sky_light_array"),
+                            packet.get("block_light_array"),
+                            load_version,
+                        )
+                    if "biome_array" in packet:
+                        self.load_biomes(rx, packet["biome_array"], load_version)
             callback = getattr(self.client, "on_chunk_loaded", None)
             if self.client.client_world is self and self.is_chunk_loaded(rx) and callable(callback):
                 callback(rx, world=self)
@@ -217,12 +220,7 @@ class ClientWorld:
         with self._chunk_state_lock:
             if self._chunk_load_versions.get(rx) != load_version:
                 return
-            for (world_x, y, z), block in self._pending_chunk_block_updates.pop(
-                rx, {}
-            ).items():
-                block.location = Location(self, world_x, y, z)
-                chunk_array[world_x % 16, y, z] = block
-                # self._track_bubbles(bubbles, (world_x, y, z), block)
+            self._apply_chunk_block_updates(rx, chunk_array)
             # self.bubble_cells[rx] = bubbles
             self._regions[rx] = chunk_array
             light_changed_during_load = self._light_update_epochs.get(
@@ -268,15 +266,15 @@ class ClientWorld:
         with self._chunk_state_lock:
             if self._chunk_load_versions.get(rx) != load_version:
                 return
-            pending_updates = self._pending_chunk_block_updates.pop(rx, {})
-            for (world_x, y, z), block in pending_updates.items():
-                block.location = Location(self, world_x, y, z)
-                chunk_array[world_x % 16, y, z] = block
-                # self._track_bubbles(bubbles, (world_x, y, z), block)
+            self._apply_chunk_block_updates(rx, chunk_array)
             # self.bubble_cells[rx] = bubbles
             self._regions[rx] = chunk_array
             self._loading_chunks.discard(rx)
             self._mark_render_chunk_dirty(rx)
+
+    def _apply_chunk_block_updates(self, rx: int, chunk_array: np.ndarray) -> None:
+        for (x, y, z), block in self._pending_chunk_block_updates.pop(rx, {}).items():
+            chunk_array[x % 16, y, z] = block
 
     def load_lights(
         self,
@@ -357,6 +355,7 @@ class ClientWorld:
                 light_array = np.maximum(sky_array, block_array)
 
             self._light_update_epochs[rx] = self._light_update_epochs.get(rx, 0) + 1
+            self._pending_light_chunks.discard(rx)
             self.light_map[rx] = light_array
             if sky_array is not None:
                 self.sky_light_map[rx] = sky_array
@@ -390,29 +389,56 @@ class ClientWorld:
             logging.warning("Ignoring malformed compact light update for chunk %s", rx)
             return
 
-        light_array = np.maximum(sky_array, block_array)
         with self._chunk_state_lock:
             self._light_update_epochs[rx] = self._light_update_epochs.get(rx, 0) + 1
-            previous_sky = self.sky_light_map.get(rx)
-            previous_block = self.block_light_map.get(rx)
-            if np.array_equal(previous_sky, sky_array) and np.array_equal(previous_block, block_array):
+            self._pending_light_chunks.discard(rx)
+            self._replace_light_layers(rx, sky_array, block_array)
+
+    def _replace_light_layers(
+        self, rx: int, sky_array: np.ndarray, block_array: np.ndarray,
+    ) -> None:
+        previous_sky = self.sky_light_map.get(rx)
+        previous_block = self.block_light_map.get(rx)
+        if np.array_equal(previous_sky, sky_array) and np.array_equal(previous_block, block_array):
+            return
+        light_array = np.maximum(sky_array, block_array)
+        self.light_map[rx] = light_array
+        self.sky_light_map[rx] = sky_array
+        self.block_light_map[rx] = block_array
+        self._light_snapshots[rx] = (light_array, sky_array, block_array)
+        if previous_sky is None or previous_block is None or (
+            previous_sky.shape != sky_array.shape or previous_block.shape != block_array.shape
+        ):
+            self._mark_render_chunk_dirty(rx)
+            return
+        changed = (previous_sky != sky_array) | (previous_block != block_array)
+        for x in np.flatnonzero(changed.any(axis=1)):
+            ys = np.flatnonzero(changed[x])
+            wx = rx * 16 + int(x)
+            self._mark_render_area_dirty(wx, int(ys[0]), wx, int(ys[-1]), light_only=True)
+
+    def _queue_light_change(self, rx: int, previous: Block, block: Block) -> None:
+        if previous.get_light_state() != block.get_light_state():
+            self._pending_light_chunks.update((rx - 1, rx, rx + 1))
+
+    def flush_predicted_lighting(self) -> None:
+        """Relight all visible block changes together before drawing the frame."""
+        with self._chunk_state_lock:
+            if not self._pending_light_chunks:
                 return
-            self.light_map[rx] = light_array
-            self.sky_light_map[rx] = sky_array
-            self.block_light_map[rx] = block_array
-            self._light_snapshots[rx] = (light_array, sky_array, block_array)
-            if previous_sky is None or previous_block is None or (
-                previous_sky.shape != sky_array.shape or previous_block.shape != block_array.shape
-            ):
-                self._mark_render_chunk_dirty(rx)
-            else:
-                # Compact packets contain the whole chunk even for a single
-                # light level change. Only invalidate sections touching it.
-                changed = (previous_sky != sky_array) | (previous_block != block_array)
-                for x in np.flatnonzero(changed.any(axis=1)):
-                    ys = np.flatnonzero(changed[x])
-                    wx = rx * 16 + int(x)
-                    self._mark_render_area_dirty(wx, int(ys[0]), wx, int(ys[-1]), light_only=True)
+            # Queued block changes can affect both sides of a loading chunk.
+            waiting = {
+                neighbor
+                for rx in self._pending_chunk_block_updates
+                for neighbor in (rx - 1, rx, rx + 1)
+            }
+            ready = self._pending_light_chunks - waiting
+            for span in light_chunk_spans(self._regions, ready, padding=0):
+                for rx, (sky, block) in calculate_chunk_light_span(
+                    self._regions, span, has_sky=self.environment == 0,
+                ).items():
+                    self._replace_light_layers(rx, sky, block)
+            self._pending_light_chunks.difference_update(ready)
 
     def get_light_snapshot(self, rx: int):
         snapshot = self._light_snapshots.get(rx)
@@ -524,6 +550,8 @@ class ClientWorld:
             loaded_regions.discard(int(x))
         with self._chunk_state_lock:
             self._discard_chunk_predictions(x)
+            if x in self._pending_light_chunks:
+                self.flush_predicted_lighting()
             self._regions.pop(x, None)
             for position in tuple(self._piston_cells):
                 if position[0] // 16 == x:
@@ -694,12 +722,14 @@ class ClientWorld:
                 rx = x // 16
                 if rx in self._loading_chunks:
                     self._pending_chunk_block_updates.setdefault(rx, {})[position] = block
+                    self._pending_light_chunks.update((rx - 1, rx, rx + 1))
                 pending = self._pending_blocks.get(position)
                 if pending is not None:
                     pending.server_block = block
                 elif (chunk := self._regions.get(rx)) is not None:
                     old = chunk[x % 16, y, z]
                     chunk[x % 16, y, z] = block
+                    self._queue_light_change(rx, old, block)
                     moving = self._piston_cells.pop(position, None)
                     if (not piston and moving is None and type(old) is type(block)
                             and getattr(block, "local_sprite", False)
@@ -751,7 +781,9 @@ class ClientWorld:
     def _show_block(self, position: tuple[int, int, int], block: Block) -> None:
         x, y, z = position
         rx = x // 16
-        self._regions[rx][x % 16, y, z] = block
+        chunk = self._regions[rx]
+        self._queue_light_change(rx, chunk[x % 16, y, z], block)
+        chunk[x % 16, y, z] = block
         # self._track_bubbles(self.bubble_cells.setdefault(rx, set()), position, block)
         self._mark_render_area_dirty(x, y, x, y)
 

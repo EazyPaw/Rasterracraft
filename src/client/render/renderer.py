@@ -1066,6 +1066,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                     mark("render_setup")
                 if in_game:
                     # ---- 游戏内渲染流程 ----
+                    self.client_world.flush_predicted_lighting()
                     self.draw_sky()  # 天空背景（来自 SkyMixin）
                     if mark:
                         mark("sky")
