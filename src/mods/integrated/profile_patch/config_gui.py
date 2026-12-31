@@ -1,10 +1,11 @@
-"""Asynchronous profile search with a two-layer head preview."""
+"""Asynchronous profile search with head and cape previews."""
 
 import pygame
 from src.client.GUI.button import Button
 from src.client.GUI.gui import GUI
 from src.client.GUI.input_box import InputBox
 from src.client.resources_manager import transkey
+from .cape import OUTSIDE, decode_cape
 from .profiles import ProfileError
 from .skins import avatar, decode_skin
 
@@ -20,6 +21,7 @@ class ProfileConfigGUI(GUI):
         self.error = False
         self.scroll = 0
         self.portrait = None
+        self.cape_preview = None
         self.input = InputBox(self.profile.name if self.profile else "", max_length=16,
                               placeholder=self.tr("player"), font_size=20,
                               on_change=self.changed, on_submit=lambda text: self.search())
@@ -28,10 +30,16 @@ class ProfileConfigGUI(GUI):
         self.cancel = Button(self.tr("cancel"), self.back)
         if self.profile:
             try:
-                self.portrait = avatar(decode_skin(self.profile.skin))
+                self.preview(self.profile)
             except ValueError as error:
                 self.profile = None
                 self.message, self.error = self.error_text(error), True
+
+    def preview(self, profile):
+        self.portrait = avatar(decode_skin(profile.skin))
+        atlas = decode_cape(profile.cape) if profile.cape else None
+        self.cape_preview = (pygame.transform.scale(atlas.subsurface(OUTSIDE), (60, 96))
+                             if atlas is not None else None)
 
     def tr(self, key, *args):
         return transkey("profilePatch." + key, *args, client=self.render.client)
@@ -60,7 +68,7 @@ class ProfileConfigGUI(GUI):
             future, self.future = self.future, None
             try:
                 profile = future.result()
-                self.portrait = avatar(decode_skin(profile.skin))
+                self.preview(profile)
                 self.profile = profile
                 self.message, self.error = self.tr("found"), False
             except Exception as error:
@@ -113,13 +121,22 @@ class ProfileConfigGUI(GUI):
         old = r.screen.get_clip()
         r.screen.set_clip(content)
         try:
-            self.scroll = max(0, min(self.scroll, max(0, (300 if self.profile else 140) - content.height)))
+            stacked = (self.profile and self.cape_preview and
+                       width < 200 + r.get_font(24).size(self.profile.name)[0])
+            height = (408 if stacked else 300) if self.profile else 140
+            self.scroll = max(0, min(self.scroll, max(0, height - content.height)))
             y = 148 - self.scroll
             if self.profile and self.portrait:
                 r.blit(self.portrait, (x, y))
                 r.render_text(self.profile.name, (x + 124, y + 10), (255, 255, 255), 24)
                 r.render_text(self.tr("slim") if self.profile.model == "slim" else self.tr("classic"),
                               (x + 124, y + 48), (190, 210, 200), 18)
+                if self.cape_preview:
+                    if stacked:
+                        r.blit(self.cape_preview, (x + 24, y + 116))
+                        y += 108
+                    else:
+                        r.blit(self.cape_preview, (x + width - 60, y + 6))
                 y += 122
                 # Fit the entire UUID even at narrow window widths.
                 label = "UUID: " + self.profile.uuid

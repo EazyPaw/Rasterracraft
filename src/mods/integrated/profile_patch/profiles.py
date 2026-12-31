@@ -2,7 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 import json
 import logging
 from pathlib import Path
@@ -75,16 +75,25 @@ class Profile:
     model: str
     skin: bytes
     fetched: float
+    cape: bytes | None = None
 
     def record(self):
         data = asdict(self)
         data["skin"] = base64.b64encode(self.skin).decode("ascii")
+        if self.cape:
+            data["cape"] = base64.b64encode(self.cape).decode("ascii")
         return data
 
     @classmethod
     def restore(cls, data):
         data = dict(data)
         data["skin"] = base64.b64decode(data["skin"], validate=True)
+        if data.get("cape") is not None:
+            try:
+                data["cape"] = base64.b64decode(data["cape"], validate=True)
+                validate_png(data["cape"])
+            except (ValueError, TypeError):
+                data["cape"] = None
         profile = cls(**data)
         if not NAME.fullmatch(profile.name) or str(UUID(profile.uuid)) != profile.uuid:
             raise ValueError("Invalid cached identity")
@@ -102,7 +111,42 @@ def validate_png(data):
         raise ProfileError("invalidSkin")
 
 
-def fetch_profile(name):
+def _texture_url(entry):
+    url = urlsplit(entry["url"])
+    if (url.scheme not in ("http", "https") or url.netloc != "textures.minecraft.net"
+            or not re.fullmatch(r"/texture/[0-9a-fA-F]{32,64}", url.path)
+            or url.query or url.fragment):
+        raise ValueError("Invalid texture URL")
+    return "https://textures.minecraft.net" + url.path
+
+
+def _cape_url(profile):
+    # Older caches already contain the signed texture property, but no cape PNG.
+    try:
+        payload = json.loads(base64.b64decode(profile.textures, validate=True))
+        if str(UUID(payload["profileId"])) == profile.uuid:
+            return _texture_url(payload["textures"]["CAPE"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def _with_cape(profile, previous=None):
+    url = _cape_url(profile)
+    if not url:
+        return profile
+    if previous and previous.cape and _cape_url(previous) == url:
+        return replace(profile, cape=previous.cape)
+    try:
+        image = get_bytes(url)
+        validate_png(image)
+        return replace(profile, cape=image)
+    except ProfileError:
+        # The skin and identity remain usable during a texture CDN outage.
+        return profile
+
+
+def fetch_profile(name, previous=None):
     identifier, canonical = lookup_identity(name)
     data = get_json("https://sessionserver.mojang.com/session/minecraft/profile/"
                     + UUID(identifier).hex + "?unsigned=false")
@@ -113,26 +157,23 @@ def fetch_profile(name):
         payload = json.loads(base64.b64decode(prop["value"], validate=True))
         if str(UUID(payload["profileId"])) != identifier:
             raise ValueError("Texture identity mismatch")
+        if not isinstance(prop["signature"], str):
+            raise ValueError("Invalid texture signature")
         skin = payload["textures"].get("SKIN")
         if skin is None:
             # DefaultPlayerSkin.getSkinType(UUID), Java 1.8.9 UUID.hashCode().
             bits = UUID(identifier).int
             slim = bool((bits ^ (bits >> 32) ^ (bits >> 64) ^ (bits >> 96)) & 1)
             image = (Path("assets/minecraft/textures/entity") / ("alex.png" if slim else "steve.png")).read_bytes()
-            validate_png(image)
-            return Profile(canonical, identifier, prop["value"], prop["signature"],
-                           "slim" if slim else "default", image, time.time())
-        url = urlsplit(skin["url"])
-        if (url.scheme not in ("http", "https") or url.netloc != "textures.minecraft.net"
-                or not re.fullmatch(r"/texture/[0-9a-fA-F]{32,64}", url.path)
-                or url.query or url.fragment):
-            raise ValueError("Invalid texture URL")
-        model = skin.get("metadata", {}).get("model", "default")
-        if model not in ("slim", "default") or not isinstance(prop["signature"], str):
-            raise ValueError("Invalid texture metadata")
-        image = get_bytes("https://textures.minecraft.net" + url.path)
+            model = "slim" if slim else "default"
+        else:
+            model = skin.get("metadata", {}).get("model", "default")
+            if model not in ("slim", "default"):
+                raise ValueError("Invalid texture metadata")
+            image = get_bytes(_texture_url(skin))
         validate_png(image)
-        return Profile(canonical, identifier, prop["value"], prop["signature"], model, image, time.time())
+        profile = Profile(canonical, identifier, prop["value"], prop["signature"], model, image, time.time())
+        return _with_cape(profile, previous)
     except ProfileError:
         raise
     except OSError as error:
@@ -175,21 +216,26 @@ class ProfileStore:
 
     def _load(self, name, force):
         path = self.directory / "cache" / (name.casefold() + ".json")
-        cached = None
         try:
             cached = Profile.restore(json.loads(path.read_text("utf-8")))
             if cached.name.casefold() != name.casefold():
                 raise ValueError("Cache name mismatch")
-            if not force and time.time() - cached.fetched < TTL:
-                return cached
         except (OSError, ValueError, TypeError, KeyError):
-            cached = None
-        try:
-            profile = fetch_profile(name)
-        except ProfileError:
-            if cached and not force:
+            with self.lock:
+                cached = self.profiles.get(name.casefold())
+        profile = cached
+        if force or cached is None or time.time() - cached.fetched >= TTL:
+            try:
+                profile = fetch_profile(name, previous=cached)
+            except ProfileError:
+                if not cached or force:
+                    raise
+        if profile is cached:
+            if cached.cape:
                 return cached
-            raise
+            profile = _with_cape(cached)
+            if profile is cached:
+                return cached
         try:
             self._write(path, profile.record())
         except OSError:
@@ -211,7 +257,14 @@ class ProfileStore:
             try:
                 profile = future.result()
                 self.profiles[key] = profile
-                self.retry[key] = time.monotonic() + max(60, TTL - (time.time() - profile.fetched))
+                if (self.selection and profile.cape and not self.selection.cape
+                        and self.selection.uuid == profile.uuid
+                        and self.selection.textures == profile.textures):
+                    self.selection = replace(self.selection, cape=profile.cape)
+                remaining = TTL - (time.time() - profile.fetched)
+                if not profile.cape and _cape_url(profile):
+                    remaining = 60
+                self.retry[key] = time.monotonic() + max(60, remaining)
             except Exception:
                 self.retry[key] = time.monotonic() + 60
 
