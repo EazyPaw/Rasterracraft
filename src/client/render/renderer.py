@@ -1424,13 +1424,45 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 continue
             if entity.skeleton is not None:
                 entity.skeleton.update()
-                if "invisibility" not in getattr(entity, "active_effects", {}):
+                visible = "invisibility" not in getattr(entity, "active_effects", {})
+                if visible:
                     entity.skeleton.draw()
                 draw_fire = getattr(entity.skeleton, "draw_fire_overlay", None)
                 if callable(draw_fire):
                     draw_fire()
+                if visible and entity.entity_id == "player":
+                    self.draw_player_name_tag(entity)
             if getattr(self, "show_entity_hitboxes", False) and not getattr(self.client_world, "reduced_debug_info", False):
                 self.draw_skeleton_hitbox(entity, entity.skeleton)
+
+    def draw_player_name_tag(self, entity) -> None:
+        player = self.client.client_player
+        if player is None or entity.health <= 0 or not entity.name:
+            return
+        max_distance = 32 if entity.sneaking else 64
+        if _math.hypot(entity.x - player.x, entity.y - player.y) >= max_distance:
+            return
+
+        label = Text(entity.name)
+        font_size = max(1, round(self.block_size * 0.24))
+        padding = max(1, round(self.block_size * 0.0267))
+        width, height = self.get_font(font_size).size(label.to_plain_string())
+        head_x, head_top = entity.skeleton.get_name_tag_position()
+
+        background = pygame.Surface(
+            (width + 2 * padding, height + 2 * padding), pygame.SRCALPHA
+        )
+        background.fill((0, 0, 0, 64))
+        rect = background.get_rect(
+            midbottom=(round(head_x), round(head_top - self.block_size * 0.2))
+        )
+        self.blit(background, rect)
+        self.render_text(
+            label,
+            (rect.x + padding, rect.y + padding),
+            font_size=font_size,
+            alpha=32 if entity.sneaking else 255,
+        )
 
     def draw_status_effect_overlay(self) -> None:
         """Render the Java-like full-screen parts of local status effects."""

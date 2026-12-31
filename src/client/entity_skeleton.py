@@ -1308,6 +1308,19 @@ class PlayerSkeleton(EntitySkeleton):
         return (pygame.transform.scale(strip, (1, height)),
                 (0.5, mapped.y * height / strip.get_height()))
 
+    def get_name_tag_position(self) -> tuple[float, float]:
+        """Return the screen position above the posed remote player's head."""
+        render = self.client.render
+        head = self.body["head"]
+        anchor_x, anchor_y = render.trans_world_location(
+            (self._render_x + head.anchor[0], self._render_y + head.anchor[1])
+        )
+        pivot = head.get_rotated_pivot_offset()
+        return (
+            anchor_x - pivot.x,
+            anchor_y - pivot.y - head.texture.get_height() / 2,
+        )
+
     def _update_facing(self):
         if getattr(self.entity, "sleeping", False):
             self.facing = int(self.entity.facing)
