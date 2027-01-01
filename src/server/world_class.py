@@ -22,7 +22,7 @@ from src.server import save_manager
 from src.server.game_rules import GameRules
 from src.server.block_class import Block
 from src.server.blocks import AIR, FIRE, SNOW
-from src.server.damange_type import EXPLOSION, PLAYER_EXPLOSION
+from src.server.damange_type import EXPLOSION, PLAYER_EXPLOSION, OUT_OF_WORLD
 from src.server.entity import Entity
 from src.server.generator import Generator
 from src.server.generator.village import VillageGenerator
@@ -297,6 +297,7 @@ class World:
         self.spawn_point = 0
         for i in range(self.spawn_point - self.server.view_distance, self.spawn_point + self.server.view_distance):
             self.generate_chunk(i)
+        self.apply_void_damage()
 
     @staticmethod
     def _random_weather_duration(weather: Weather) -> int:
@@ -304,6 +305,12 @@ class World:
         if weather is not Weather.CLEAR:
             return random.randrange(12000, 24000)
         return random.randrange(12000, 180000)
+
+    def apply_void_damage(self):
+        for player in tuple(self.server.players):
+            if player.world is self and player.y < -64:
+                player.apply_damage(4, OUT_OF_WORLD)
+        self.server.register_event(self.apply_void_damage, ticks=10)
 
     def get_weather_packet(self) -> dict:
         return {
@@ -1524,14 +1531,14 @@ class World:
 
     def find_top_block(self, x, z) -> Block | None:
         if self.is_position_loaded(x, 0, z):
-            for y in range(self.attribute.MAX_BUILD_HEIGHT - 1, 0, -1):
+            for y in range(self.attribute.MAX_BUILD_HEIGHT - 1, -1, -1):
                 if (block := self.get_block(x, y, z)).block_id != "air":
                     return block
         else:
             save_id = getattr(self.server, "save_id", None)
             saved_chunk = save_manager.load_chunk(save_id, self.id_name, x // 16, self)
             crx = x % 16
-            for y in range(self.attribute.MAX_BUILD_HEIGHT - 1, 0, -1):
+            for y in range(self.attribute.MAX_BUILD_HEIGHT - 1, -1, -1):
                 if (block := saved_chunk.region_array[crx, y, z]).block_id != "air":
                     return block
         return None

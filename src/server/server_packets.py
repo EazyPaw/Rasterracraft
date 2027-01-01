@@ -1050,6 +1050,13 @@ def _handle_select_hotbar_slot(packet: dict, player: Player) -> None:
 def _handle_request_respawn(packet: dict, player: Player) -> None:
     if player.health > 0:
         return
+    player.world.server.register_event(_respawn_player, player)
+
+
+def _respawn_player(player: Player) -> None:
+    if player.health > 0 or getattr(player, "_disconnecting", False):
+        return
+    world, x, y, z = _resolve_respawn_position(player)
     player.clear_status_effects()
     player.health = player.max_health
     player.air_supply = player.MAX_AIR_SUPPLY
@@ -1072,7 +1079,11 @@ def _handle_request_respawn(packet: dict, player: Player) -> None:
     player.clear_breaking()
     player.clear_eating()
     player.clear_blocking()
+    player.z = z
+    player.teleport_to(x, y, world)
 
+
+def _resolve_respawn_position(player: Player):
     saved_spawn = player.spawn_point
     if isinstance(saved_spawn, dict):
         server = player.world.server
@@ -1100,9 +1111,7 @@ def _handle_request_respawn(packet: dict, player: Player) -> None:
             )
             if respawn_position is not None:
                 respawn_x, respawn_y, respawn_z = respawn_position
-                player.z = int(respawn_z)
-                player.teleport_to(respawn_x, respawn_y, world)
-                return
+                return world, respawn_x, respawn_y, int(respawn_z)
         server.send_chat_to_player(player, "Your home bed was missing or obstructed.")
 
     respawn_world = player.world.server.worlds["overworld"]
@@ -1110,9 +1119,20 @@ def _handle_request_respawn(packet: dict, player: Player) -> None:
     if not respawn_world.is_chunk_loaded(spawn_x // 16):
         respawn_world.generate_chunk(spawn_x // 16)
     block = respawn_world.find_top_block(spawn_x, 0)
+    if block is None:
+        for distance in range(1, 9):
+            for x in (spawn_x - distance, spawn_x + distance):
+                if not respawn_world.is_chunk_loaded(x // 16):
+                    continue
+                block = respawn_world.find_top_block(x, 0)
+                if block is not None:
+                    return respawn_world, float(x), block.location.y + 1, 0
     if block is not None:
-        player.z = 0
-        player.teleport_to(float(spawn_x), block.location.y + 1, respawn_world)
+        spawn_y = block.location.y + 1
+    else:
+        height_getter = getattr(respawn_world.generator, "get_spawn_height", None)
+        spawn_y = height_getter(spawn_x) if callable(height_getter) else 100.0
+    return respawn_world, float(spawn_x), float(spawn_y), 0
 
 
 def _read_structure_point(value) -> tuple[int, int, int] | None:

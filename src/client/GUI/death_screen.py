@@ -154,7 +154,8 @@ class DeathScreen(GUI):
         if not self.respawn_button.enabled:
             return
         self.respawn_button.enabled = False
-        self.render.client.sent_packet({"__class__": "RequestRespawn"})
+        if not self.render.client.sent_packet({"__class__": "RequestRespawn"}):
+            self.respawn_button.enabled = True
 
     def return_to_title(self) -> None:
         self.render.client.return_to_main_menu()
