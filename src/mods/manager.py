@@ -80,7 +80,7 @@ class Change:
         self.added: list[LoadedMod] = []
         self.finished = False
 
-    def rollback(self) -> None:
+    def rollback(self, *, unload_added: bool = False) -> None:
         if self.finished:
             return
         self.manager.log(logging.WARNING, "rollback started: remove=%s restore=%s",
@@ -89,6 +89,8 @@ class Change:
             errors = []
             for record in reversed(self.added):
                 try:
+                    if unload_added:
+                        self.manager._unload_callbacks(record, best_effort=True)
                     _run_effects(record.ctx.effects, False)
                     record.dispose()
                     self.manager.log(logging.INFO, "rollback removed new Mod: mod=%s", record.ctx.namespace)
@@ -249,7 +251,11 @@ class ModManager:
         missing = set(enabled) - self.catalog.keys()
         if missing:
             raise ModError("Missing/invalid Mods: " + ", ".join(sorted(missing)))
-        ordered = sorted((self.catalog[key] for key in enabled), key=lambda m: (m.priority, m.namespace))
+        return self.order_infos(self.catalog[key] for key in enabled)
+
+    @staticmethod
+    def order_infos(infos: Iterable[ModInfo]) -> list[ModInfo]:
+        ordered = sorted(infos, key=lambda m: (m.priority, m.namespace))
         positions = {}
         for index, info in enumerate(ordered):
             if info.namespace in positions:
@@ -273,11 +279,14 @@ class ModManager:
         return [info for info in self.ordered(enabled) if self._entries(info)]
 
     def check_change(self, enabled: Iterable[str], startup: bool = False) -> tuple[list[ModInfo], int]:
+        target = self.target(enabled)
+        return target, self._check_target(target, startup)
+
+    def _check_target(self, target: list[ModInfo], startup: bool) -> int:
         if self.broken:
             raise ModError("Mod state requires a restart")
         if self.in_game:
             raise ModError("Mods can only be changed at the main menu")
-        target = self.target(enabled)
         prefix = 0
         while (prefix < min(len(target), len(self.loaded))
                and target[prefix] == self.loaded[prefix].ctx.info):
@@ -289,12 +298,38 @@ class ModManager:
             for info in target[prefix:]:
                 if not info.hot_load:
                     raise RestartRequired(f"{info.namespace}: hot load unsupported; restart required")
-        return target, prefix
+        return prefix
 
     def prepare(self, enabled: Iterable[str], startup: bool = False) -> Change:
+        target, prefix = self.check_change(enabled, startup)
+        return self._prepare_change(target, prefix, startup)
+
+    def prepare_session(self, infos: Iterable[ModInfo], *, ending: bool = False) -> Change:
+        """Change the client runtime using session sources outside the local catalog."""
+        target = self.order_infos(infos)
+        prefix = self._check_target(target, False)
+        if not ending:
+            for record in self.loaded[prefix:]:
+                if not record.ctx.info.hot_load:
+                    raise RestartRequired(f"{record.ctx.namespace}: hot load required to restore after disconnect")
+        return self._prepare_change(target, prefix, False, session=True, ending=ending)
+
+    def _unload_callbacks(self, record: LoadedMod, *, best_effort: bool) -> None:
+        for module in reversed(record.modules):
+            self.log(logging.INFO, "unload callback: mod=%s entry=%s", record.ctx.namespace,
+                     module.__name__.removeprefix(record.ctx.package + "."))
+            try:
+                module.unload(record.ctx)
+            except Exception:
+                if not best_effort:
+                    raise
+                self.log(logging.ERROR, "session unload callback failed: mod=%s",
+                         record.ctx.namespace, exc_info=True)
+
+    def _prepare_change(self, target: list[ModInfo], prefix: int, startup: bool,
+                        *, session: bool = False, ending: bool = False) -> Change:
         if self.pending:
             raise ModError("A Mod operation is already pending")
-        target, prefix = self.check_change(enabled, startup)
         self.log(logging.INFO, "preparing change: startup=%s order=%s retained_prefix=%d",
                  startup, [info.namespace for info in target], prefix)
         change = Change(self)
@@ -305,10 +340,7 @@ class ModManager:
                     started = perf_counter()
                     self.log(logging.INFO, "unload started: mod=%s version=%s effects=%d",
                              record.ctx.namespace, record.ctx.info.version, len(record.ctx.effects))
-                    for module in reversed(record.modules):
-                        self.log(logging.INFO, "unload callback: mod=%s entry=%s", record.ctx.namespace,
-                                 module.__name__.removeprefix(record.ctx.package + "."))
-                        module.unload(record.ctx)
+                    self._unload_callbacks(record, best_effort=ending)
                     self.log(logging.DEBUG, "undoing effects: mod=%s count=%d", record.ctx.namespace, len(record.ctx.effects))
                     _run_effects(record.ctx.effects, False)
                     change.removed.append(record)
@@ -323,7 +355,7 @@ class ModManager:
         except BaseException as error:
             self.log(logging.ERROR, "change preparation failed; rolling back", exc_info=True)
             try:
-                change.rollback()
+                change.rollback(unload_added=session)
             except BaseException as recovery:
                 raise ModError(f"{error}\n{recovery}") from error
             raise ModError(f"{type(error).__name__}: {error}") from error

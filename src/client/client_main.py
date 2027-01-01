@@ -28,6 +28,7 @@ from src.client.GUI.pause_menu import PauseMenu
 from src.client.GUI.saves_menu import SavesMenu
 from src.client.GUI.loading_screen import LoadingScreen
 from src.client.GUI.disconnect_screen import DisconnectScreen
+from src.client.GUI.remote_mods import RemoteModsScreen
 from src.client.GUI.death_screen import DeathScreen
 from src.client.GUI.debug_exec import DebugExecGUI
 from src.client.particles import ParticleManager
@@ -40,6 +41,8 @@ from src.server.text import Text
 from src.server.utils import recv_exact, set_client
 from src.version import VERSION_LABEL
 from src.mods.client_service import ClientModService
+from src.mods.remote_session import RemoteModSession
+from src.mods.transfer import TRANSFER_TIMEOUT, TRANSFER_VERSION, read_frame
 
 
 class Client:
@@ -97,6 +100,8 @@ class Client:
         self.world_loading = False
         self.loading_screen: LoadingScreen | None = None
         self.disconnect_screen: DisconnectScreen | None = None
+        self.remote_mod_screen: RemoteModsScreen | None = None
+        self.remote_mod_session: RemoteModSession | None = None
         self.death_screen: DeathScreen | None = None
         self.loaded_chunk_regions: set[int] = set()
         self.required_spawn_regions: set[int] = set()
@@ -202,6 +207,7 @@ class Client:
         target = self.connection_target
         stop, lock = self._socket_stop, self._socket_lock
         connected = self.socket_connected
+        remote = self.remote_mod_session
         for attempt in range(max_retries):
             try:
                 connection = self._connect_socket(target, timeout, stop, lock)
@@ -217,6 +223,8 @@ class Client:
                     self.show_disconnect(
                         "connect.failed", self._format_connection_error(e)
                     )
+                    if remote is not None:
+                        remote.finished.set()
                     return
 
         if connection is None or stop.is_set() or self.is_shutting_down:
@@ -224,53 +232,54 @@ class Client:
 
         try:
             self._send_client_hello()
-        except (ConnectionError, OSError) as e:
-            logging.error("Failed to send client identity: %s", e)
-            if not stop.is_set() and not self.is_shutting_down:
-                self.show_disconnect(
-                    "connect.failed", self._format_connection_error(e)
-                )
-            return
-
-        with lock:
-            if stop.is_set():
-                return
-            connected.set()
-        logging.info("Connected to server %r", target)
-        while not stop.is_set():
-            try:
-                raw_len = recv_exact(connection, 4)  # 先读 4 字节长度头
-                msg_len = struct.unpack(">I", raw_len)[0]  # 解析出长度（大端序）
-                msg_body = recv_exact(connection, msg_len)  # 再读消息体
-
-                obj_dict = msgpack.unpackb(msg_body, raw=False)
+            first_packet = None
+            if remote is not None:
+                try:
+                    first_packet = read_frame(connection, time.monotonic() + TRANSFER_TIMEOUT, 1024**2)
+                    if first_packet.get("__class__") == "ModTransferOffer":
+                        if not remote.exchange(connection, first_packet, stop, self.mod_service.fetch_remote_mod_url):
+                            return
+                        first_packet = None
+                    elif first_packet.get("__class__") != "Disconnect":
+                        with self.render.session_lock:
+                            if stop.is_set() or self.is_shutting_down:
+                                return
+                            self._create_session_player()
+                finally:
+                    connection.settimeout(None)
+            with lock:
+                if stop.is_set():
+                    return
+                connected.set()
+            logging.info("Connected to server %r", target)
+            while not stop.is_set():
+                if first_packet is not None:
+                    obj_dict, first_packet = first_packet, None
+                else:
+                    raw_len = recv_exact(connection, 4)
+                    msg_len = struct.unpack(">I", raw_len)[0]
+                    obj_dict = msgpack.unpackb(recv_exact(connection, msg_len), raw=False)
                 if not stop.is_set():
                     decode_packet(obj_dict, self)
-            except (ConnectionError, OSError) as e:
-                logging.info("Socket connection closed: %s", e)
-                if (
-                    not stop.is_set()
-                    and not self.is_shutting_down
-                    and self.disconnect_screen is None
-                ):
-                    self.show_disconnect(
-                        "disconnect.lost", self._format_connection_error(e)
-                    )
-                break
-            except Exception as e:
-                if stop.is_set():
-                    # 正在关闭，忽略错误
+                if remote is not None and self.disconnect_screen is not None:
                     break
-                logging.error(f"Socket error: {e}")
-                logging.error(traceback.format_exc())
-                if self.disconnect_screen is None:
-                    self.show_disconnect(
-                        "disconnect.lost", self._format_connection_error(e)
-                    )
-                break
+        except Exception as error:
+            if not stop.is_set() and not self.is_shutting_down and self.disconnect_screen is None:
+                if isinstance(error, OSError):
+                    logging.info("Socket connection closed: %s", error)
+                else:
+                    logging.exception("Socket error")
+                self.show_disconnect("disconnect.lost" if connected.is_set() else "connect.failed",
+                                     self._format_connection_error(error))
+        finally:
+            connection.close()
+            if remote is not None:
+                remote.finished.set()
 
     def _send_client_hello(self) -> None:
         service = getattr(self, "mod_service", None)
+        # Local singleplayer uses the installed Mods shared with its server process.
+        transfer = {"mod_transfer": TRANSFER_VERSION} if getattr(self, "remote_mod_session", None) else {}
         packet = encode_payload(make_packet(
             "ClientHello", name=self.player_name,
             mods=service.network_mods() if service else [],
@@ -280,6 +289,7 @@ class Client:
                 "system_version": platform.platform(),
                 "under_dev": bool(self.under_dev),
             },
+            **transfer,
         ), SERVERBOUND)
         payload = msgpack.packb(
             packet,
@@ -359,6 +369,9 @@ class Client:
     def start_game(self, save_id: str | None = None):
         if self.game_started:
             return
+        if getattr(self.mod_service.manager, "broken", False):
+            self.show_disconnect("connect.failed", self.resources_manager.get_translation_key("mods.remote.cleanupFailed"))
+            return
         try:
             self.mod_service.rpc("status")
         except Exception as error:
@@ -394,10 +407,8 @@ class Client:
         """连接玩家输入的远程服务器，不启动本地集成服务端。"""
         if self.game_started:
             return
-        try:
-            self.mod_service.rpc("status")
-        except Exception as error:
-            self.show_disconnect("connect.failed", str(error))
+        if self.mod_service.manager.broken:
+            self.show_disconnect("connect.failed", self.resources_manager.get_translation_key("mods.remote.cleanupFailed"))
             return
         self.connection_target = self.parse_server_address(server_address)
         self.integrated_session = False
@@ -407,7 +418,66 @@ class Client:
         self.structure_bounds = None
         self.structure_void_cells.clear()
         self._prepare_game_session(loading_title_key="connect.connecting")
+        self.remote_mod_session = RemoteModSession(self.mod_service.root, self.connection_target)
         self.socket_thread.start()
+
+    def poll_remote_mods(self) -> None:
+        """Show consent and change the Mod runtime between simulation ticks."""
+        session = self.remote_mod_session
+        if session is None:
+            return
+        if session.finished.is_set():
+            if session.baseline is not None:
+                self.chunk_load_pool.shutdown(wait=True, cancel_futures=True)
+            with self.render.session_lock:
+                self._cleanup_remote_mods()
+            return
+        if self.disconnect_screen is not None or self.is_shutting_down:
+            return
+        if session.prompt and not session.decision.done() and self.remote_mod_screen is None:
+            with self.render.session_lock:
+                if self.disconnect_screen is None:
+                    self.remote_mod_screen = RemoteModsScreen(
+                        self.render, self.connection_target, session.prompt,
+                        lambda allowed: self._decide_remote_mods(session, allowed),
+                    )
+                    self.render.show_gui(self.remote_mod_screen)
+        if session.packages and not session.ready.done():
+            with self.render.session_lock:
+                if session.finished.is_set() or self.is_shutting_down or self.disconnect_screen is not None:
+                    return
+                try:
+                    session.activate(self.mod_service.manager)
+                    self._create_session_player()
+                    session.ready.set_result(self.mod_service.network_mods())
+                except Exception as error:
+                    session.ready.set_exception(error)
+
+    def _decide_remote_mods(self, session: RemoteModSession, allowed: bool) -> None:
+        if self.remote_mod_session is not session or session.finished.is_set() or session.decision.done():
+            return
+        with self.render.session_lock:
+            self.render.close_gui(self.remote_mod_screen)
+            self.remote_mod_screen = None
+            if allowed and self.loading_screen is not None:
+                self.loading_screen.title_key = "mods.remote.loading"
+            session.decision.set_result(allowed)
+        if not allowed:
+            self.return_to_main_menu()
+
+    def _cleanup_remote_mods(self) -> None:
+        if self.remote_mod_screen is not None:
+            self.render.close_gui(self.remote_mod_screen)
+            self.remote_mod_screen = None
+        session, self.remote_mod_session = self.remote_mod_session, None
+        if session is not None:
+            try:
+                session.cleanup(self.mod_service.manager)
+            except Exception:
+                self.mod_service.manager.broken = True
+                logging.exception("Remote Mod cleanup failed")
+                if self.disconnect_screen is not None:
+                    self.disconnect_screen.reason = self.resources_manager.get_translation_key("mods.remote.cleanupFailed")
 
     @staticmethod
     def parse_server_address(
@@ -472,13 +542,17 @@ class Client:
             and self.multiplayer_menu in self.render.drawing_GUIs
         ):
             self.render.close_gui(self.multiplayer_menu)
+        if self.integrated_session:
+            self._create_session_player()
+
+        self.loading_screen = LoadingScreen(self.render, loading_title_key)
+        self.render.show_gui(self.loading_screen)
+
+    def _create_session_player(self) -> None:
         self.client_player = ClientPlayer(self, self.current_game_mode)
         self.client_player.uuid = self.player_uuid
         self.client_player.name = self.player_name
         self._install_game_controls()
-
-        self.loading_screen = LoadingScreen(self.render, loading_title_key)
-        self.render.show_gui(self.loading_screen)
 
     def on_chunk_loaded(self, rx: int, *, world=None) -> None:
         world = world or self.client_world
@@ -642,6 +716,7 @@ class Client:
         # Saving, socket joins and chunk loading finish before taking the lock.
         # Clear the player, world and GUIs together between rendered frames.
         with self.render.session_lock:
+            self._cleanup_remote_mods()
             self.chunk_load_pool = ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="ChunkLoader"
             )
@@ -813,6 +888,7 @@ class Client:
         # 关闭区块加载线程池
         self.chunk_load_pool.shutdown(wait=True)
 
+        self._cleanup_remote_mods()
         self.mod_service.close()
 
         # 清理音频设备

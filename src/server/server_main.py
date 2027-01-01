@@ -45,7 +45,9 @@ from src.server.utils import recv_exact, set_client, set_server
 from src.server.world_class import Weather, World, WorldAttribute
 from src.server.debug_stick import tick_inspection
 from src.protocol import SERVERBOUND, decode_payload
-from src.mods.network import ModMismatch
+from src.mods.manifest import ModInfo
+from src.mods.network import ModMismatch, validate_client_mods
+from src.mods.transfer import TRANSFER_VERSION, negotiate_server_mods, read_frame
 
 if TYPE_CHECKING:
     from src.client.client_main import Client
@@ -166,6 +168,8 @@ class Server:
             self.send_locks: dict[Player, threading.Lock] = {}
             self.packet_senders: dict[Player, PacketSender] = {}
             self.client_threads: dict[Player, threading.Thread] = {}
+            self.login_lock = threading.Lock()
+            self.pending_logins: dict[socket.socket, threading.Thread] = {}
             self.thread = threading.Thread(target=self.run, name="SocketServerThread")
             self.thread.daemon = True
             self.thread.start()
@@ -188,148 +192,176 @@ class Server:
                     if ipv4 is not None:
                         client_addr = (str(ipv4), client_addr[1])
 
-                try:
-                    rejection_reason = self.server.check_player_connection(
-                        client_sock, client_addr
-                    )
-                except Exception:
-                    logging.exception(
-                        "Player connection check failed for %s", client_addr
-                    )
-                    self.server.reject_connection(client_sock, None)
-                    continue
+                with self.login_lock:
+                    if not self.running:
+                        client_sock.close()
+                        break
+                    if len(self.pending_logins) < 8:
+                        worker = threading.Thread(
+                            target=self._login, args=(client_sock, client_addr),
+                            name="SocketLogin", daemon=True,
+                        )
+                        self.pending_logins[client_sock] = worker
+                        worker.start()
+                        continue
+                client_sock.settimeout(1)
+                self.server.reject_connection(client_sock, "disconnect.serverFull")
+
+        def _login(self, client_sock, client_addr):
+            admitted = False
+            try:
+                client_sock.settimeout(5)
+                with self.login_lock:
+                    if not self.running:
+                        return
+                    rejection_reason = self.server.check_player_connection(client_sock, client_addr)
                 if rejection_reason is not None:
                     self.server.reject_connection(client_sock, rejection_reason)
-                    continue
-
+                    return
                 client_info = {}
+                player_uuid, player_name = self.receive_client_hello(
+                    client_sock, self.server.mod_manager, client_info=client_info,
+                    allow_mod_transfer=True,
+                    get_mod_url=self.server.get_remote_mod_url,
+                )
+                with self.login_lock:
+                    if not self.running:
+                        return
+                    if len(self.server.players) >= self.server.max_players:
+                        self.server.reject_connection(client_sock, "disconnect.serverFull")
+                        return
+                    if any(player.uuid == player_uuid for player in self.server.players):
+                        self.server.reject_connection(client_sock, "A player with this UUID is already connected")
+                        return
+                    client_sock.settimeout(None)
+                    self._join_player(client_sock, client_addr, player_uuid, player_name, client_info)
+                    admitted = True
+            except ModMismatch as exc:
+                self.server.reject_connection(client_sock, "mods.networkMismatch: " + str(exc))
+            except (ConnectionError, OSError, TypeError, ValueError) as exc:
+                logging.info("Login failed for %s: %s", client_addr, exc)
+                self.server.reject_connection(client_sock, "disconnect.loginFailed")
+            except Exception:
+                logging.exception("Login failed for %s", client_addr)
+                self.server.reject_connection(client_sock, "disconnect.loginFailed")
+            finally:
+                if not admitted:
+                    client_sock.close()
+                with self.login_lock:
+                    self.pending_logins.pop(client_sock, None)
+
+        def stop_logins(self):
+            with self.login_lock:
+                self.running = False
+                pending = tuple(self.pending_logins.items())
+            for client_sock, _ in pending:
                 try:
-                    player_uuid, player_name = self.receive_client_hello(
-                        client_sock, getattr(self.server, "mod_manager", None),
-                        client_info=client_info,
-                    )
-                except ModMismatch as exc:
-                    self.server.reject_connection(client_sock, "mods.networkMismatch: " + str(exc))
-                    continue
-                except (ConnectionError, OSError, TypeError, ValueError) as exc:
-                    logging.warning(
-                        "Invalid client identity from %s: %s", client_addr, exc
-                    )
-                    self.server.reject_connection(
-                        client_sock, "Invalid client identity"
-                    )
-                    continue
-                if any(player.uuid == player_uuid for player in self.server.players):
-                    self.server.reject_connection(
-                        client_sock, "A player with this UUID is already connected"
-                    )
-                    continue
+                    client_sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            return [worker for _, worker in pending]
 
-                is_main_player = bool(
-                    self.server.integrated and not self.server.players
-                )
-                player_data = self.server.load_player_state(
-                    player_uuid, is_main_player=is_main_player
-                )
-                spawn_x, spawn_y = self.server.get_player_spawn(player_data or {})
-                player = Player(
-                    spawn_x,
-                    spawn_y,
-                    self.server.worlds["overworld"],
-                    gamemode=self.server.get_player_gamemode(player_data),
-                )
-                player.uuid = player_uuid
-                player.name = player_name
-                player.client_info = client_info
-                player.is_operator = is_main_player
-                self.server.restore_player_state(player, player_data or {})
-                if player.world.structure_build_mode:
-                    player.flying = True
-                # The current client's identity wins over an old display name in the profile.
-                player.name = player_name
-                self.connections[player] = (client_sock, client_addr)
-                self.send_locks[player] = threading.Lock()
-                client_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                self.packet_senders[player] = PacketSender(
-                    client_sock, name=f"SocketWriter:{player.uuid}"
-                )
-                self.server.players.append(player)
-                logging.info("Client %s connected (client_info=%r)", client_addr, client_info)
-                for other in self.server.players:
-                    if other is not player and other.world is player.world and other.is_loading_position(
-                        int(player.x), int(player.y), 0
-                    ):
-                        self.server.send_client_socket(other, player, "EntitySpawn")
-                self.server.broadcast_chat(
-                    f"{player.name} joined the game", (255, 255, 85)
-                )
-                initial_center = int(player.x // 16)
-                self.server.send_client_socket(
-                    player,
-                    {
-                        "__class__": "WorldLoadStart",
-                        "world_id": player.world.id_name,
-                        "environment": player.world.attribute.ENVIRONMENT,
-                        "height": player.world.attribute.MAX_BUILD_HEIGHT,
-                        "regions": list(
-                            range(
-                                initial_center - self.server.view_distance,
-                                initial_center + self.server.view_distance + 1,
-                            )
-                        ),
-                    },
-                    "Forward",
-                )
+        def _join_player(self, client_sock, client_addr, player_uuid, player_name, client_info):
+            is_main_player = bool(
+                self.server.integrated and not self.server.players
+            )
+            player_data = self.server.load_player_state(
+                player_uuid, is_main_player=is_main_player
+            )
+            spawn_x, spawn_y = self.server.get_player_spawn(player_data or {})
+            player = Player(
+                spawn_x,
+                spawn_y,
+                self.server.worlds["overworld"],
+                gamemode=self.server.get_player_gamemode(player_data),
+            )
+            player.uuid = player_uuid
+            player.name = player_name
+            player.client_info = client_info
+            player.is_operator = is_main_player
+            self.server.restore_player_state(player, player_data or {})
+            if player.world.structure_build_mode:
+                player.flying = True
+            # The current client's identity wins over an old display name in the profile.
+            player.name = player_name
+            self.connections[player] = (client_sock, client_addr)
+            self.send_locks[player] = threading.Lock()
+            client_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.packet_senders[player] = PacketSender(
+                client_sock, name=f"SocketWriter:{player.uuid}"
+            )
+            self.server.players.append(player)
+            logging.info("Client %s connected (client_info=%r)", client_addr, client_info)
+            for other in self.server.players:
+                if other is not player and other.world is player.world and other.is_loading_position(
+                    int(player.x), int(player.y), 0
+                ):
+                    self.server.send_client_socket(other, player, "EntitySpawn")
+            self.server.broadcast_chat(
+                f"{player.name} joined the game", (255, 255, 85)
+            )
+            initial_center = int(player.x // 16)
+            self.server.send_client_socket(
+                player,
+                {
+                    "__class__": "WorldLoadStart",
+                    "world_id": player.world.id_name,
+                    "environment": player.world.attribute.ENVIRONMENT,
+                    "height": player.world.attribute.MAX_BUILD_HEIGHT,
+                    "regions": list(
+                        range(
+                            initial_center - self.server.view_distance,
+                            initial_center + self.server.view_distance + 1,
+                        )
+                    ),
+                },
+                "Forward",
+            )
 
-                player.teleport_to(player.x, player.y)
-                self.server.send_client_socket(
-                    player, player.world.get_weather_packet(), "Forward"
-                )
-                self.server.send_client_socket(
-                    player,
-                    player.world.get_time_packet(),
-                    "Forward",
-                )
-                self.server.send_client_socket(player, player, "GamemodeUpdate")
-                player.world.send_structure_build_state((player,))
-                client_thread = threading.Thread(
-                    target=self.handle_client,
-                    args=(client_sock, client_addr, player),
-                    name="SocketClientThread",
-                )
-                client_thread.daemon = True
-                self.client_threads[player] = client_thread
-                client_thread.start()
+            player.teleport_to(player.x, player.y)
+            self.server.send_client_socket(
+                player, player.world.get_weather_packet(), "Forward"
+            )
+            self.server.send_client_socket(
+                player,
+                player.world.get_time_packet(),
+                "Forward",
+            )
+            self.server.send_client_socket(player, player, "GamemodeUpdate")
+            player.world.send_structure_build_state((player,))
+            client_thread = threading.Thread(
+                target=self.handle_client,
+                args=(client_sock, client_addr, player),
+                name="SocketClientThread",
+            )
+            client_thread.daemon = True
+            self.client_threads[player] = client_thread
+            client_thread.start()
 
         @staticmethod
-        def receive_client_hello(client_sock, mod_manager=None, *, client_info=None) -> tuple[UUID, str]:
+        def receive_client_hello(client_sock, mod_manager=None, *, client_info=None,
+                                 allow_mod_transfer=False, get_mod_url=None) -> tuple[UUID, str]:
             previous_timeout = client_sock.gettimeout()
-            client_sock.settimeout(5.0)
             try:
-                raw_len = recv_exact(client_sock, 4)
-                if not raw_len or len(raw_len) != 4:
-                    raise ConnectionError("Missing ClientHello length")
-                msg_len = struct.unpack(">I", raw_len)[0]
-                if not 0 < msg_len <= 65536:
-                    raise ValueError("Invalid ClientHello length")
-                raw_packet = recv_exact(client_sock, msg_len)
-                if not raw_packet or len(raw_packet) != msg_len:
-                    raise ConnectionError("Incomplete ClientHello")
-                packet = msgpack.unpackb(raw_packet, raw=False)
+                packet = decode_payload(read_frame(client_sock, time.monotonic() + 5.0, 65536), SERVERBOUND)
+                if packet.name != "ClientHello":
+                    raise ValueError("Expected ClientHello")
+                raw_name = str(packet.get("name", ""))
+                player_name = "".join(
+                    character for character in raw_name if character.isprintable()
+                ).strip()[:32]
+                if not player_name:
+                    raise ValueError("Player name cannot be empty")
+                mods = packet.get("mods", [])
+                transfer = packet.get("mod_transfer")
+                if (mod_manager is not None and allow_mod_transfer
+                        and type(transfer) is int and transfer == TRANSFER_VERSION):
+                    negotiate_server_mods(client_sock, mod_manager, mods, get_mod_url)
+                else:
+                    validate_client_mods(mod_manager, mods)
             finally:
                 client_sock.settimeout(previous_timeout)
 
-            packet = decode_payload(packet, SERVERBOUND)
-            if packet.name != "ClientHello":
-                raise ValueError("Expected ClientHello")
-            from src.mods.network import validate_client_mods
-            validate_client_mods(mod_manager, packet.get("mods", []))
-            raw_name = str(packet.get("name", ""))
-            player_name = "".join(
-                character for character in raw_name if character.isprintable()
-            ).strip()[:32]
-            if not player_name:
-                raise ValueError("Player name cannot be empty")
             reported_info = packet.get("client_info")
             if client_info is not None and isinstance(reported_info, dict):
                 for key in ("python_version", "system_version"):
@@ -1390,7 +1422,7 @@ class Server:
             return
         self._closing = True
         self.running = False
-        self.socket_server.running = False
+        login_threads = self.socket_server.stop_logins()
         self.ready.set()
         for sender in tuple(getattr(self.socket_server, "packet_senders", {}).values()):
             sender.close()
@@ -1406,7 +1438,8 @@ class Server:
         for player in tuple(self.socket_server.connections):
             self._close_player_connection(player)
         current = threading.current_thread()
-        threads = [self.socket_server.thread, *getattr(self.socket_server, "client_threads", {}).values()]
+        threads = [self.socket_server.thread, *login_threads,
+                   *getattr(self.socket_server, "client_threads", {}).values()]
         for thread in threads:
             if thread is not current and thread.is_alive():
                 thread.join(timeout=2)
@@ -1420,6 +1453,10 @@ class Server:
             if manager:
                 manager.close()
         logging.info("Server closed")
+
+    def get_remote_mod_url(self, info: ModInfo, package: Path, sha256: str) -> str | None:
+        """Optional HTTPS mirror for the exact package offered during login."""
+        return None
 
     def check_player_connection(self, client_sock, client_addr) -> Text | str | None:
         """连接准入接口。

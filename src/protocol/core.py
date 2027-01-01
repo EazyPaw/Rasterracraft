@@ -222,7 +222,7 @@ class PacketDispatcher(Generic[ContextT]):
 
 # The wire schema lives in one place.  Fields document the supported contract;
 # optional extra fields remain accepted during the migration for compatibility.
-packet_spec("ClientHello", SERVERBOUND, fields=("name", "mods", "client_info"), required=("name",))
+packet_spec("ClientHello", SERVERBOUND, fields=("name", "mods", "client_info", "mod_transfer"), required=("name",))
 packet_spec("DisconnectAck", SERVERBOUND)
 packet_spec("PingProbe", CLIENTBOUND, fields=("id",), required=("id",))
 packet_spec("PingReply", SERVERBOUND, fields=("id",), required=("id",))

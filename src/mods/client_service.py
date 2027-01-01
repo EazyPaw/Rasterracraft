@@ -14,11 +14,12 @@ import sys
 import tempfile
 import threading
 from time import perf_counter
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, BinaryIO, Literal
 
 from .host import receive_message, send_message
 from .manager import ModError, ModManager, RestartRequired
 from .manifest import ModInfo
+from .transfer import ModOffer
 from .types import HostStatus, NetworkMod
 
 if TYPE_CHECKING:
@@ -265,6 +266,10 @@ class ClientModService:
         # A remote server must see only code loaded on this client, never Mods
         # that happen to be enabled in the local integrated server.
         return self.manager.network_mods()
+
+    def fetch_remote_mod_url(self, offer: ModOffer) -> BinaryIO | None:
+        """Optional mirror hook called after approval. None requests the ZIP over TCP."""
+        return None
 
     def poll(self) -> None:
         if self.start_future and self.start_future.done():

@@ -373,6 +373,7 @@ class GameManager:
             service = getattr(self.client, "mod_service", None)
             if service:
                 service.poll()
+            self.client.poll_remote_mods()
             interval = 1.0 / self.client.rate
 
             if self.client.in_game:

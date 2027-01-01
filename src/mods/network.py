@@ -11,7 +11,7 @@ class ModMismatch(ModError):
     pass
 
 
-def validate_client_mods(manager: ModManager | None, incoming: object) -> None:
+def parse_client_mods(incoming: object) -> dict[str, NetworkMod]:
     if not isinstance(incoming, list) or len(incoming) > 512:
         raise ModMismatch("Invalid Mod list")
     client: dict[str, NetworkMod] = {}
@@ -27,6 +27,11 @@ def validate_client_mods(manager: ModManager | None, incoming: object) -> None:
         if key in client:
             raise ModMismatch("Duplicate Mod in handshake")
         client[key] = cast(NetworkMod, entry)
+    return client
+
+
+def validate_client_mods(manager: ModManager | None, incoming: object) -> None:
+    client = parse_client_mods(incoming)
     server = {entry["namespace"]: entry for entry in manager.network_mods()} if manager else {}
     problems = []
     for key, entry in server.items():
