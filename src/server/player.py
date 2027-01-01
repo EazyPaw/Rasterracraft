@@ -3,6 +3,8 @@ import math as _math
 import random as _random
 import struct
 from collections import deque
+from threading import Lock
+from time import monotonic_ns
 
 from src.client.game_mode import SurvivalMode
 from src.server.attributes import (
@@ -28,16 +30,17 @@ from src.server.inventory import (
 from src.server.item_class import EmptyItemStack, ItemStack
 from src.server.location import Location, decide_x_or_loc
 from src.server.material_class import Food, create_block_for_placement
+from src.server.targeting import INTERACTION_REACH_GRACE
 from src.server.particles import ITEM, SPRINT_STEP
 from src.server.tags import DamageTag
 from src.server.world_class import World
 
 
 class Player(Entity):
-    BREAK_KEEPALIVE_GRACE_TICKS = 10
-    BREAK_MIN_PROGRESS_TOLERANCE = 0.04
-    BREAK_MAX_PROGRESS_TOLERANCE = 0.12
-    BREAK_FINISH_GRACE_TICKS = 4
+    PING_TIMEOUT_NS = 10_000_000_000
+    BREAK_KEEPALIVE_GRACE_TICKS = 20
+    BREAK_MAX_PROGRESS_TOLERANCE = 0.25
+    BREAK_FINISH_GRACE_TICKS = 6
     MAX_FOOD_LEVEL = 20
     EXHAUSTION_THRESHOLD = 4.0
     NATURAL_REGEN_FOOD_LEVEL = 18
@@ -73,6 +76,9 @@ class Player(Entity):
         self.initial_load_complete_sent = False
         self.name = "Player_" + self.uuid.hex[:8]
         self.is_operator = False
+        self.ping_ms: float | None = None
+        self._ping_sent_ns: int | None = None
+        self._ping_lock = Lock()
         self.width = 0.6
         self.height = 1.8
         self.max_health = 20
@@ -364,7 +370,7 @@ class Player(Entity):
         shape = get_shape() if callable(get_shape) else None
         if not shape:
             return False
-        entities = list(getattr(self.world, "entities", {}).values())
+        entities = [self, *getattr(self.world, "entities", {}).values()]
         entities.extend(getattr(self.world.server, "players", ()))
         seen = set()
         for entity in entities:
@@ -462,7 +468,7 @@ class Player(Entity):
         center_y = self.y + self.height * 0.5
         dx = x + 0.5 - center_x
         dy = y + 0.5 - center_y
-        reach = max(0.0, float(self.block_interaction_range)) + 0.75
+        reach = max(0.0, float(self.block_interaction_range)) + INTERACTION_REACH_GRACE
         return dx * dx + dy * dy <= reach * reach
 
     def _send_break_progress(self, target, progress: float, active: bool) -> None:
@@ -766,10 +772,7 @@ class Player(Entity):
         destroy_delta = self._destroy_delta(block) if valid_target else 0.0
         progress_tolerance = min(
             self.BREAK_MAX_PROGRESS_TOLERANCE,
-            max(
-                self.BREAK_MIN_PROGRESS_TOLERANCE,
-                destroy_delta * self.BREAK_FINISH_GRACE_TICKS,
-            ),
+            destroy_delta * self.BREAK_FINISH_GRACE_TICKS,
         )
         enough_progress = valid_target and (
             destroy_delta >= 1.0
@@ -2565,6 +2568,8 @@ class Player(Entity):
         self.wall_jumps_used = 0
         self.jump_input_held = False
         self._movement_inputs.clear()
+        self._movement_credit = 0
+        self._movement_credit_tick = int(getattr(self.world.server, "server_ticks", 0))
         self.clear_breaking()
         self.clear_eating()
         self.clear_blocking()
@@ -2600,6 +2605,28 @@ class Player(Entity):
         x, y, z = decide_x_or_loc(x_loc, y, z)
         rx = int(x // 16)
         return rx in self.loading_regions
+
+    def send_ping_probe(self):
+        with self._ping_lock:
+            sent_ns = monotonic_ns()
+            if self._ping_sent_ns is not None:
+                if sent_ns - self._ping_sent_ns < self.PING_TIMEOUT_NS:
+                    return
+                self.ping_ms = None
+            self._ping_sent_ns = sent_ns
+        self.world.server.send_client_socket(
+            self, {"__class__": "PingProbe", "id": sent_ns}, "Forward"
+        )
+
+    def accept_ping_reply(self, probe_id):
+        received_ns = monotonic_ns()
+        with self._ping_lock:
+            if type(probe_id) is not int or probe_id != self._ping_sent_ns:
+                return
+            elapsed_ns = received_ns - probe_id
+            if 0 <= elapsed_ns < self.PING_TIMEOUT_NS:
+                self.ping_ms = elapsed_ns / 1_000_000
+                self._ping_sent_ns = None
 
     def __str__(self):
         return self.name

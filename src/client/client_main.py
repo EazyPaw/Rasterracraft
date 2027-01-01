@@ -4,6 +4,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import platform
 import socket
 import struct
 import subprocess
@@ -19,6 +20,7 @@ import pygame
 from src.client import render, client_world
 from src.client.client_packets import decode_packet, encode_packet
 from src.client.camera import CameraMode
+from src.client.client_settings import CLIENT_SETTINGS_PATH, ClientSettings
 from src.client.game_manager import GameManager
 from src.client.client_player import ClientPlayer
 from src.client.GUI.main_menu import MainMenu
@@ -60,7 +62,8 @@ class Client:
         self.version = VERSION_LABEL
         self.trace_movement = "--trace-movement" in sys.argv
 
-        self.language = "zh_cn" # en_us zh_cn
+        self.settings = ClientSettings.load(CLIENT_SETTINGS_PATH)
+        self.language = self.settings.language
         self.fore_place_switch_mode = "hold"
         self.under_dev = True
         if '--notdev' in sys.argv:
@@ -72,6 +75,7 @@ class Client:
 
         self.client_world = client_world.ClientWorld(self)
         self.render = render.Render(self)
+        self.set_camera_mode(self.settings.camera_mode)
         self._prepare_socket_transport()
         # 服务端启动模式: "threading" 或 "subprocess"
         #   threading  - 在同一进程内以线程方式运行（受 GIL 影响，高负载时客户端可能卡顿）
@@ -101,6 +105,7 @@ class Client:
         self.initial_load_started = False
         self.game_started = False
         self.resources_manager = ResourcesManager(self)
+        self.resources_manager.set_master_volume(self.settings.master_volume)
         self.resources_manager.load_sounds_json("assets/minecraft/sounds.json")
         self.rate = 20
         self.client_ticks = 0
@@ -133,6 +138,12 @@ class Client:
         self.render.show_gui(self.main_menu)
         self.game_thread.start()
         self.render.request_text_input(False)
+
+    def save_settings(self, settings: ClientSettings) -> None:
+        settings.save(CLIENT_SETTINGS_PATH)
+        self.set_camera_mode(settings.camera_mode)
+        self.resources_manager.set_master_volume(settings.master_volume)
+        self.settings = settings
 
     def set_camera_mode(self, mode: CameraMode | str) -> None:
         """设置玩家镜头模式：``centered`` 或 ``mouse_lead``。"""
@@ -174,6 +185,7 @@ class Client:
                 self.client_sock = connection
             try:
                 connection.settimeout(timeout)
+                connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 connection.connect(address)
                 connection.settimeout(None)
             except OSError as error:
@@ -259,8 +271,16 @@ class Client:
 
     def _send_client_hello(self) -> None:
         service = getattr(self, "mod_service", None)
-        packet = encode_payload(make_packet("ClientHello", name=self.player_name,
-                                            mods=service.network_mods() if service else []), SERVERBOUND)
+        packet = encode_payload(make_packet(
+            "ClientHello", name=self.player_name,
+            mods=service.network_mods() if service else [],
+            client_info={
+                "python_version": f"{platform.python_implementation()} {platform.python_version()}",
+                "gil_enabled": getattr(sys, "_is_gil_enabled", lambda: True)(),
+                "system_version": platform.platform(),
+                "under_dev": bool(self.under_dev),
+            },
+        ), SERVERBOUND)
         payload = msgpack.packb(
             packet,
             use_bin_type=True,

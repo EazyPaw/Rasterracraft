@@ -22,8 +22,8 @@ def load(ctx: ServerModContext) -> None:
     except (OSError, ValueError, TypeError, AttributeError, IndexError):
         cache.clear()
 
-    def hello(next_call, client_sock, mod_manager=None):
-        offline_uuid, name = next_call(client_sock, mod_manager)
+    def hello(next_call, client_sock, mod_manager=None, **kwargs):
+        offline_uuid, name = next_call(client_sock, mod_manager, **kwargs)
         if not NAME.fullmatch(name):
             return offline_uuid, name
         key = name.casefold()

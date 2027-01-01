@@ -158,7 +158,8 @@ class Lumen:
         if not self.active or block.block_id != "netherrack":
             return None
         from .scenery_world import resolve_seed
-        key = (id(render.client_world), self.settings.get("world_seed"))
+        key = (id(render.client_world), getattr(render.client_world, "seed", None),
+               self.settings.get("world_seed"))
         if key != self.material_seed_key:
             self.material_seed, _ = resolve_seed(render.client, self.settings.get("world_seed"))
             self.material_seed_key = key

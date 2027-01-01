@@ -3,6 +3,7 @@
 import random
 from functools import lru_cache
 
+from src.server import save_manager
 from src.server.blocks import (
     DARK_PRISMARINE,
     GOLD_BLOCK,
@@ -22,14 +23,22 @@ class OceanMonuments:
     # Local coordinates of the two wing bosses and the penthouse boss.
     elders = ((7, 3), (49, 3), (28, 16))
 
-    def __init__(self, terrain, enabled):
+    def __init__(self, terrain, enabled, max_height=256):
         self.terrain = terrain
         self.oceans = isinstance(terrain, MinecraftLike2D)
-        self.enabled = enabled and self.oceans
+        self.enabled = enabled and self.oceans and max_height > terrain.sea_level
+        self.candidate_plan = lru_cache(maxsize=256)(self._candidate_plan)
         self.plan = lru_cache(maxsize=256)(self._plan)
         self.layout = lru_cache(maxsize=16)(self._layout)
 
     def _plan(self, region):
+        if not self.enabled or random.Random(
+            f"{self.terrain.seed}:monument_frequency:{region}"
+        ).randrange(3) != 0:
+            return None
+        return self.candidate_plan(region)
+
+    def _candidate_plan(self, region):
         if not self.enabled:
             return None
         g = self.terrain
@@ -50,7 +59,7 @@ class OceanMonuments:
                 return x - 29, g.sea_level - 25
         return None
 
-    def locate(self, x, radius):
+    def locate(self, x, radius, *, world=None):
         if not self.enabled:
             return None
         start = x // self.spacing
@@ -61,10 +70,30 @@ class OceanMonuments:
                 break
             for region in (start,) if not i else (start - i, start + i):
                 plan = self.plan(region)
-                if plan and abs(plan[0] + 29 - x) <= radius:
-                    # The central flooded hall has a clear arrival space.
-                    nearest = plan[0] + 29, plan[1] + 3
-                    radius = abs(nearest[0] - x)
+                candidate = self.candidate_plan(region) if world is not None else plan
+                if candidate is None:
+                    continue
+                left, base = candidate
+                center = left + 29
+                distance = abs(center - x)
+                if distance > radius:
+                    continue
+                if world is not None:
+                    # Existing chunks may contain a monument from before the
+                    # frequency change. Check the foundation at the same site.
+                    rx = center // 16
+                    chunk = world.regions.get(rx)
+                    if chunk is None and (save_id := getattr(world.server, "save_id", None)):
+                        chunk = save_manager.load_chunk(save_id, world.id_name, rx, world)
+                    if chunk is not None:
+                        if (base >= chunk.region_array.shape[1]
+                                or chunk.region_array[center % 16, base, 0].block_id != "prismarine"):
+                            continue
+                    elif plan is None:
+                        continue
+                # The central flooded hall has a clear arrival space.
+                nearest = center, base + 3
+                radius = distance
         return nearest
 
     def _layout(self, left):

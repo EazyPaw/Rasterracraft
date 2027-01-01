@@ -235,17 +235,15 @@ def tick_aquatic_spawning(world, players):
     }
     for rx in sorted(chunks):
         x = 16 * rx + random.randrange(16)
-        plan = planner.plan(rx // 32)
-        if plan and plan[0] <= x < plan[0] + planner.width:
+        plan = planner.candidate_plan(rx // 32)
+        if (plan and plan[0] <= x < plan[0] + planner.width
+                and world.get_block(x, plan[1], 0).block_id == "prismarine"):
             left, base = plan
             if (
                 peaceful(world)
                 or sum(e.entity_id == "guardian" and left - 8 <= e.x <= left + 65 for e in swimmers)
                 >= 6
             ):
-                continue
-            # Old saves can contain unmodified ocean at a planned position.
-            if world.get_block(x, base, 0).block_id != "prismarine":
                 continue
             kind, y, count = "guardian", random.randint(base + 2, base + 21), 1
         else:

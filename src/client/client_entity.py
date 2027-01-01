@@ -233,6 +233,9 @@ class ClientEntity:
             slot: ItemStack(get_material_by_id("air"), 0)
             for slot in ("offhand", "head", "chest", "legs", "feet")
         }
+        self._equipment_payload = {}
+        self._item_payload = None
+        self._held_item_payload = None
         self.skeleton = None
         self.apply_packet(packet, initial=True)
 
@@ -371,30 +374,33 @@ class ClientEntity:
         if self.entity_id == "item_frame":
             self.frame_rotation = int(packet.get("frame_rotation", getattr(self, "frame_rotation", 0)))
         item_data = packet.get("item_data")
-        if item_data:
+        if item_data and item_data != self._item_payload:
             self.item = ItemStack(
                 get_material_by_id(item_data.get("id", "air")),
                 int(item_data.get("amount", 1)),
                 item_data.get("nbt", {}),
             )
+            self._item_payload = item_data
         held_item_data = packet.get("held_item_data")
-        if held_item_data is not None:
+        if held_item_data is not None and held_item_data != self._held_item_payload:
             self.held_item = ItemStack(
                 get_material_by_id(held_item_data.get("id", "air")),
                 int(held_item_data.get("amount", 0)),
                 held_item_data.get("nbt", {}),
             )
+            self._held_item_payload = held_item_data
         equipment_data = packet.get("equipment_data")
         if isinstance(equipment_data, dict):
             for slot in self.equipment:
                 entry = equipment_data.get(slot)
-                if not isinstance(entry, dict):
+                if not isinstance(entry, dict) or entry == self._equipment_payload.get(slot):
                     continue
                 self.equipment[slot] = ItemStack(
                     get_material_by_id(entry.get("id", "air")),
                     int(entry.get("amount", 0)),
                     entry.get("nbt", {}),
                 )
+                self._equipment_payload[slot] = entry
         self._ensure_skeleton()
         if isinstance(self.skeleton, AquaticSkeleton):
             # self.puff_ticks = int(packet.get("puff_ticks", 0))  # Java 1.13 pufferfish.

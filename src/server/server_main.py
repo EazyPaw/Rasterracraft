@@ -59,7 +59,7 @@ class Server:
 
     def __init__(self, integrated: bool = False, client: Client | None = None,
                  save_id: str | None = None, mod_manager: ModManager | None = None,
-                 *, debug_stick_enabled: bool = False) -> None:
+                 *, debug_stick_enabled: bool = False, send_world_seed: bool = False) -> None:
         self.running = True
         self.main_world_id = "overworld"
         self.worlds: dict[str, World] = {}
@@ -82,6 +82,7 @@ class Server:
         self.players: list[Player] = []
         self.max_players = 20
         self.integrated = integrated
+        self.send_world_seed = send_world_seed
         self.debug_stick_enabled = debug_stick_enabled or bool(
             integrated and getattr(client, "under_dev", False)
         )
@@ -201,9 +202,11 @@ class Server:
                     self.server.reject_connection(client_sock, rejection_reason)
                     continue
 
+                client_info = {}
                 try:
                     player_uuid, player_name = self.receive_client_hello(
-                        client_sock, getattr(self.server, "mod_manager", None)
+                        client_sock, getattr(self.server, "mod_manager", None),
+                        client_info=client_info,
                     )
                 except ModMismatch as exc:
                     self.server.reject_connection(client_sock, "mods.networkMismatch: " + str(exc))
@@ -228,7 +231,7 @@ class Server:
                 player_data = self.server.load_player_state(
                     player_uuid, is_main_player=is_main_player
                 )
-                spawn_x, spawn_y = self.server.get_player_spawn(player_data)
+                spawn_x, spawn_y = self.server.get_player_spawn(player_data or {})
                 player = Player(
                     spawn_x,
                     spawn_y,
@@ -237,8 +240,9 @@ class Server:
                 )
                 player.uuid = player_uuid
                 player.name = player_name
+                player.client_info = client_info
                 player.is_operator = is_main_player
-                self.server.restore_player_state(player, player_data)
+                self.server.restore_player_state(player, player_data or {})
                 if player.world.structure_build_mode:
                     player.flying = True
                 # The current client's identity wins over an old display name in the profile.
@@ -250,7 +254,7 @@ class Server:
                     client_sock, name=f"SocketWriter:{player.uuid}"
                 )
                 self.server.players.append(player)
-                logging.info(f"Client {client_addr} connected")
+                logging.info("Client %s connected (client_info=%r)", client_addr, client_info)
                 for other in self.server.players:
                     if other is not player and other.world is player.world and other.is_loading_position(
                         int(player.x), int(player.y), 0
@@ -298,7 +302,7 @@ class Server:
                 client_thread.start()
 
         @staticmethod
-        def receive_client_hello(client_sock, mod_manager=None) -> tuple[UUID, str]:
+        def receive_client_hello(client_sock, mod_manager=None, *, client_info=None) -> tuple[UUID, str]:
             previous_timeout = client_sock.gettimeout()
             client_sock.settimeout(5.0)
             try:
@@ -326,6 +330,16 @@ class Server:
             ).strip()[:32]
             if not player_name:
                 raise ValueError("Player name cannot be empty")
+            reported_info = packet.get("client_info")
+            if client_info is not None and isinstance(reported_info, dict):
+                for key in ("python_version", "system_version"):
+                    value = reported_info.get(key)
+                    if isinstance(value, str):
+                        client_info[key] = "".join(c for c in value[:256] if c.isprintable())
+                for key in ("gil_enabled", "under_dev"):
+                    value = reported_info.get(key)
+                    if isinstance(value, bool):
+                        client_info[key] = value
             player_uuid = player_uuid_from_name(player_name)
             return player_uuid, player_name
 
@@ -627,7 +641,10 @@ class Server:
             section_start = now
 
         self.server_ticks += 1
+        probe_players = self.server_ticks % (2 * self.rate) == 0
         for player in tuple(self.players):
+            if probe_players:
+                player.send_ping_probe()
             player.tick_server()
         finish_section("players")
         for world in self.worlds.values():
@@ -711,15 +728,9 @@ class Server:
             legacy_data = self.level_data.get("player")
             player_data = legacy_data if isinstance(legacy_data, dict) else None
         player_data = player_data or {}
-        spawn_x = float(player_data.get("x", 0.0))
         if "y" in player_data:
-            return spawn_x, float(player_data["y"])
-        overworld = self.worlds.get(self.main_world_id)
-        height_getter = getattr(
-            getattr(overworld, "generator", None), "get_spawn_height", None
-        )
-        spawn_y = height_getter(spawn_x) if callable(height_getter) else 100.0
-        return spawn_x, float(spawn_y)
+            return float(player_data.get("x", 0.0)), float(player_data["y"])
+        return self.worlds[self.main_world_id].find_player_spawn()
 
     def get_player_gamemode(self, player_data: dict | None = None):
         """Resolve saved player mode, then fall back to the world's default mode."""
@@ -796,8 +807,9 @@ class Server:
         world_id = str(data.get("world", self.main_world_id))
         if world_id in self.worlds:
             player.world = self.worlds[world_id]
-        player.x = float(data.get("x", player.x))
-        player.y = float(data.get("y", player.y))
+        if "y" in data:
+            player.x = float(data.get("x", player.x))
+            player.y = float(data["y"])
         if "z" in data:
             player.z = int(data.get("z", 0))
         motion = data.get("motion", {})
@@ -1149,6 +1161,10 @@ class Server:
         """
 
         try:
+            if (obj_type == "Forward" and isinstance(obj, dict)
+                    and obj.get("__class__") == "WorldLoadStart"
+                    and getattr(self, "send_world_seed", False)):
+                obj = {**obj, "seed": int(player.world.seed)}
             encoded_obj, frame = self._encode_packet_frame(obj, obj_type, args)
             return self._send_packet_frame(player, encoded_obj, frame)
         except Exception as e:

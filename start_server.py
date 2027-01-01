@@ -44,6 +44,10 @@ if __name__ == "__main__":
         default=None,
         help="Save id to load from data/saves",
     )
+    parser.add_argument(
+        "--send-world-seed", action="store_true",
+        help="Send the current world's seed to clients for Lumen scenery",
+    )
     args = parser.parse_args()
 
     # 配置日志：子进程模式下 colorlog 可能未安装，降级为标准 logging
@@ -106,5 +110,8 @@ if __name__ == "__main__":
 
         threading.excepthook = thread_excepthook
 
-        server = Server(integrated=args.integrated, save_id=args.save_id, mod_manager=manager)
+        server = Server(
+            integrated=args.integrated, save_id=args.save_id, mod_manager=manager,
+            send_world_seed=args.send_world_seed,
+        )
         server.init()

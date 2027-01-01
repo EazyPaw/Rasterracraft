@@ -174,6 +174,20 @@ class VillageGenerator:
                 best = score, center, x_min, ground
             if score == 0:
                 break
+        if best is None and isinstance(self.generator, MinecraftLike2D):
+            # Let villages extend into neighboring land biomes and grade
+            # moderately uneven sites when no original placement fits.
+            for offset in range(0, usable, 6):
+                center = first + (start + offset) % usable
+                if self.generator.get_original_biome(center, 0) not in self.BIOMES:
+                    continue
+                x_min = center - anchor
+                site = self._grade(x_min, span, lots, relaxed=True)
+                if site is None:
+                    continue
+                score, ground = site
+                if best is None or score < best[0]:
+                    best = score, center, x_min, ground
         if best is None:
             return None
 
@@ -184,14 +198,15 @@ class VillageGenerator:
             houses.append(VillagePiece(name, x_min + dx, ground[dx], width, mirror))
         return self._decorate(rng, center, x_min, ground, houses)
 
-    def _grade(self, x_min, span, lots):
-        if any(self.generator.get_original_biome(x, 0) not in self.BIOMES
-               for x in range(x_min, x_min + span)):
+    def _grade(self, x_min, span, lots, *, relaxed=False):
+        eligible = (self.generator.get_original_biome(x, 0) in self.BIOMES
+                    for x in range(x_min, x_min + span))
+        if not (sum(eligible) > span // 2 if relaxed else all(eligible)):
             return None
         natural = [self._surface(x) for x in range(x_min, x_min + span)]
         if min(natural) < max(1, getattr(self.generator, "sea_level", 0)):
             return None
-        if max(natural) - min(natural) > 8 or max(natural) + 5 >= self.max_height:
+        if max(natural) - min(natural) > (12 if relaxed else 8) or max(natural) + 5 >= self.max_height:
             return None
         if (abs(natural[0] - self._surface(x_min - 1)) > 1
                 or abs(natural[-1] - self._surface(x_min + span)) > 1):
@@ -222,7 +237,7 @@ class VillageGenerator:
             for i in range(a + 1, b):
                 ground[i] = ay + round((by - ay) * (i - a - 1) / (b - a - 2))
         changes = [abs(a - b) for a, b in zip(ground, natural)]
-        if max(changes) > 2:
+        if max(changes) > (4 if relaxed else 2):
             return None
         steps = sum(a != b for a, b in zip(ground, ground[1:]))
         return sum(changes) + 3 * steps, tuple(ground)

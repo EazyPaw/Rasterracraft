@@ -40,6 +40,7 @@ class ClientWorld:
     def __init__(self, client: "Client") -> None:
         self.id_name = "null"
         self.environment = 0
+        self.seed: int | None = None
         self.boss_bars = BossBarOverlay()
         self._regions: dict[int, np.ndarray[Any, np.dtype[Block]]] = {}
         self.light_map: dict[int, np.ndarray[Any, np.dtype[np.uint8]]] = {}
@@ -81,7 +82,7 @@ class ClientWorld:
         self._block_predictions: dict[
             str, tuple[float, tuple[tuple[int, int, int], ...]]
         ] = {}
-        self._break_prediction_sequences: dict[str, int] = {}
+        self._terrain_prediction_sequences: dict[str, int] = {}
         self.entities: dict[str, ClientEntity] = {}
         self._entities_lock = threading.RLock()
         self._break_progress: dict[str, dict[str, Any]] = {}
@@ -749,7 +750,9 @@ class ClientWorld:
                 from src.client.render.piston import start_motion
                 start_motion(self, piston)
 
-    def predict_blocks(self, changes: dict[tuple[int, int, int], Block]) -> str | None:
+    def predict_blocks(
+        self, changes: dict[tuple[int, int, int], Block], *, movement_sequence: int | None = None
+    ) -> str | None:
         if not changes:
             return None
         with self._chunk_state_lock:
@@ -763,6 +766,10 @@ class ClientWorld:
                 time.monotonic() + self.BLOCK_PREDICTION_TIMEOUT,
                 tuple(changes),
             )
+            player = getattr(self.client, "client_player", None)
+            movement_layer = getattr(player, "z", 0)
+            if movement_sequence is not None and any(z == movement_layer for _, _, z in changes):
+                self._terrain_prediction_sequences[prediction_id] = movement_sequence
             for position, block in changes.items():
                 if position not in self._pending_blocks:
                     self._pending_blocks[position] = _PendingBlock(self.get_block(*position))
@@ -789,7 +796,7 @@ class ClientWorld:
 
     def finish_block_prediction(self, prediction_id: str) -> None:
         with self._chunk_state_lock:
-            self._break_prediction_sequences.pop(prediction_id, None)
+            self._terrain_prediction_sequences.pop(prediction_id, None)
             request = self._block_predictions.pop(prediction_id, None)
             if request is None:
                 return
@@ -805,6 +812,11 @@ class ClientWorld:
                     self._pending_blocks.pop(position)
                 self._show_block(position, block)
 
+    def clear_block_predictions(self) -> None:
+        with self._chunk_state_lock:
+            for prediction_id in tuple(self._block_predictions):
+                self.finish_block_prediction(prediction_id)
+
     def expire_block_predictions(self) -> None:
         now = time.monotonic()
         with self._chunk_state_lock:
@@ -817,10 +829,9 @@ class ClientWorld:
             if position[0] // 16 == rx:
                 self._show_block(position, self._pending_blocks.pop(position).server_block)
 
-    def movement_predates_pending_break(self, sequence: int) -> bool:
+    def movement_predates_pending_terrain_change(self, sequence: int) -> bool:
         with self._chunk_state_lock:
-            return any(sequence <= before_break
-                       for before_break in self._break_prediction_sequences.values())
+            return any(sequence <= before_edit for before_edit in self._terrain_prediction_sequences.values())
 
     def predict_break(
         self, x: int, y: int, z: int, *, movement_sequence: int = 0
@@ -844,9 +855,7 @@ class ClientWorld:
             if counterpart is not None and counterpart.location is not None:
                 location = counterpart.location
                 changes[(int(location.x), int(location.y), int(location.z))] = AIR()
-            prediction_id = self.predict_blocks(changes)
-            if prediction_id is not None and any(pos[2] == 0 for pos in changes):
-                self._break_prediction_sequences[prediction_id] = movement_sequence
+            prediction_id = self.predict_blocks(changes, movement_sequence=movement_sequence)
         if prediction_id is not None:
             self.play_sound(block.break_sound, x, y, z)
         return prediction_id

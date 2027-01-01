@@ -1,6 +1,8 @@
 # Commented and arranged by ChatGPT
+import math
 import random
 
+from src.server.damange_type import IN_FIRE, LAVA, ON_FIRE
 from src.server.entities.collectible import CollectibleEntity
 from src.server.entity_registry import register_entity
 from src.server.item_class import ItemStack
@@ -9,6 +11,7 @@ from src.server.item_class import ItemStack
 @register_entity(summonable=False)
 class Item(CollectibleEntity):
     entity_id = "item"
+    fire_immune = False
     blocks_block_placement = False
     merge_radius = 1.5
     merge_interval = 40
@@ -19,6 +22,8 @@ class Item(CollectibleEntity):
         self.entity_id = "item"
         self.item = item
         self.z = z
+        self.max_health = 5.0
+        self.health = self.max_health
         self.width = 0.25
         self.height = 0.25
         self.gravity = 0.035
@@ -59,6 +64,21 @@ class Item(CollectibleEntity):
 
     def read_persistent_data(self, data: dict) -> None:
         super().read_persistent_data(data)
+        # Older saves stored the default entity health of 20 for dropped items.
+        self.max_health = 5.0
+
+    def apply_damage(self, amount, damage_type=None, source=None, knockback=None,
+                     *, allow_zero_damage=False) -> float:
+        if self.removed or damage_type not in (IN_FIRE, LAVA, ON_FIRE):
+            return 0.0
+        amount = float(amount)
+        if not math.isfinite(amount) or amount <= 0:
+            return 0.0
+        previous_health = self.health
+        self.health = max(0.0, previous_health - amount)
+        if self.health <= 0:
+            self.world.remove_entity(self)
+        return previous_health - self.health
 
     def _is_block_solid(self, x: int, y: int, z: int = 0) -> bool:
         return super()._is_block_solid(x, y, self.z)
@@ -72,10 +92,12 @@ class Item(CollectibleEntity):
         pickup_delayed = self.tick_pickup_delay()
         self.escape_solid_block()
         super().move_update()
-        if self.age % self.merge_interval == 0:
-            self.merge_nearby_items()
+        if self.in_lava:
+            self.lava_hurt()
         if self.removed:
             return
+        if self.age % self.merge_interval == 0:
+            self.merge_nearby_items()
         if pickup_delayed:
             return
         player = self.get_pickup_player()
@@ -133,7 +155,10 @@ class Item(CollectibleEntity):
         return None
 
     def update(self):
-        super().update()
+        self.tick_damage_state()
+        if not self.removed:
+            self.tick_status_effects()
+            self.move_update()
 
 
 # 负责物品渲染的类在 client_entity.py 中的 ItemEntityRenderer

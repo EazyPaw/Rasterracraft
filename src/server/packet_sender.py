@@ -28,7 +28,7 @@ def msgpack_default(value):
 class _QueuedFrame:
     frame: bytes
     packet: dict | None = None
-    entity_uuid: str | None = None
+    update_key: str | None = None
 
 
 class PacketSender:
@@ -55,8 +55,8 @@ class PacketSender:
         payload = msgpack.packb(packet, use_bin_type=True, default=msgpack_default)
         return struct.pack(">I", len(payload)) + payload
 
-    def _discard_update(self, entity_uuid):
-        sequence = self._updates.pop(entity_uuid, None)
+    def _discard_update(self, update_key):
+        sequence = self._updates.pop(update_key, None)
         if sequence is not None:
             previous = self._frames.pop(sequence, None)
             if previous is not None:
@@ -73,7 +73,7 @@ class PacketSender:
         with self._condition:
             if self._closed:
                 return False
-            update_uuid = None
+            update_key = None
             if packet is not None:
                 packet = dict(packet)
                 kind = packet.get("__class__")
@@ -96,6 +96,7 @@ class PacketSender:
                         self._removed_entities.pop(entity_uuid, None)
                 elif kind == "Teleport":
                     self._discard_update(entity_uuid)
+                    self._discard_update("PlayerMovementState")
                 elif kind == "AttributeUpdate":
                     # An explicit attribute packet supersedes unread attributes
                     # in an older movement packet, even if that packet is
@@ -125,8 +126,13 @@ class PacketSender:
                         if "motion" in previous and "motion" in packet:
                             packet["motion"] = {**previous["motion"], **packet["motion"]}
                         packet = {**previous, **packet}
-                    update_uuid = entity_uuid
+                    update_key = entity_uuid
                     frame = self._encode(packet)
+                elif kind == "PlayerMovementState":
+                    # Each movement state acknowledges all previous input and
+                    # contains the complete authoritative physics snapshot.
+                    update_key = kind
+                    self._discard_update(update_key)
             if self._pending_bytes + len(frame) > self.MAX_PENDING_BYTES:
                 # Never drop reliable state or grow an unbounded backlog.
                 self._closed = True
@@ -138,9 +144,9 @@ class PacketSender:
                 self._condition.notify_all()
             else:
                 self._sequence += 1
-                self._frames[self._sequence] = _QueuedFrame(frame, packet, update_uuid)
-                if update_uuid is not None:
-                    self._updates[update_uuid] = self._sequence
+                self._frames[self._sequence] = _QueuedFrame(frame, packet, update_key)
+                if update_key is not None:
+                    self._updates[update_key] = self._sequence
                 self._pending_bytes += len(frame)
                 self._condition.notify()
                 return True
@@ -178,8 +184,8 @@ class PacketSender:
                     size = 0
                     while self._frames and size < self.BATCH_BYTES:
                         sequence, entry = self._frames.popitem(last=False)
-                        if entry.entity_uuid is not None:
-                            self._updates.pop(entry.entity_uuid, None)
+                        if entry.update_key is not None:
+                            self._updates.pop(entry.update_key, None)
                         batch.append(entry.frame)
                         size += len(entry.frame)
                     # Keep in-flight bytes counted until sendall completes.

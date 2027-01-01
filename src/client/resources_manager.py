@@ -56,6 +56,8 @@ class ResourcesManager:
         self.sounds = {}  # 存储解析后的音效信息
         self.sound_objects = {}  # 缓存已加载的 pygame.mixer.Sound 对象
         self._audio_lock = threading.RLock()
+        self._master_volume = 1.0
+        self._music_gain = None
         self._active_sound_channels = {}
         self._sound_sequence = 0
         self._ensure_sound_channels()
@@ -506,6 +508,32 @@ class ResourcesManager:
             channel_count = minimum
         return channel_count
 
+    def set_master_volume(self, percent: int) -> None:
+        with self._audio_lock:
+            self._master_volume = percent / 100
+            if pygame.mixer.get_init() is None:
+                return
+            if self._music_gain is not None:
+                pygame.mixer.music.set_volume(self._music_gain * self._master_volume)
+            channel_count = pygame.mixer.get_num_channels()
+            for channel_id, metadata in self._active_sound_channels.items():
+                if channel_id < channel_count:
+                    channel = pygame.mixer.Channel(channel_id)
+                    if channel.get_sound() is metadata["sound"]:
+                        self._set_channel_gains(channel, *metadata["gains"])
+
+    def _set_channel_gains(self, channel, left, right):
+        channel.set_volume(left * self._master_volume, right * self._master_volume)
+
+    def update_sound_gains(self, channel, sound, left, right) -> None:
+        """Update the spatial gain of a sound still playing on its original channel."""
+        with self._audio_lock:
+            metadata = self._active_sound_channels.get(channel.id)
+            if metadata is None or metadata["sound"] is not sound or channel.get_sound() is not sound:
+                return
+            metadata["gains"] = (left, right)
+            self._set_channel_gains(channel, left, right)
+
     def _acquire_sound_channel(
         self,
         *,
@@ -533,7 +561,7 @@ class ResourcesManager:
         candidates = [
             (
                 metadata["priority"],
-                metadata["audibility"],
+                max(metadata["gains"]),
                 metadata["sequence"],
                 current_id,
                 channel,
@@ -648,9 +676,11 @@ class ResourcesManager:
         try:
             if stream:
                 # 流式播放（背景音乐）不支持立体声控制，使用基础音量
-                pygame.mixer.music.load(full_path)
-                pygame.mixer.music.set_volume(max(0.0, min(1.0, base_volume)))
-                pygame.mixer.music.play(loops=loops, fade_ms=fade_ms)
+                with self._audio_lock:
+                    pygame.mixer.music.load(full_path)
+                    self._music_gain = max(0.0, min(1.0, base_volume))
+                    pygame.mixer.music.set_volume(self._music_gain * self._master_volume)
+                    pygame.mixer.music.play(loops=loops, fade_ms=fade_ms)
                 return None
             else:
                 with self._audio_lock:
@@ -693,12 +723,13 @@ class ResourcesManager:
                     if channel is None:
                         return None
 
-                    channel.set_volume(left, right)
+                    self._set_channel_gains(channel, left, right)
                     channel.play(sound_obj, loops=loops, fade_ms=fade_ms)
                     self._sound_sequence += 1
                     self._active_sound_channels[selected_id] = {
                         "priority": effective_priority,
-                        "audibility": audibility,
+                        "gains": (left, right),
+                        "sound": sound_obj,
                         "sequence": self._sound_sequence,
                     }
                     return channel

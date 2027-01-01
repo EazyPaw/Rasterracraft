@@ -4,6 +4,8 @@ import math
 from src.server.block_class import PlacementContext
 from src.server.dragon_geometry import damage_targets
 
+INTERACTION_REACH_GRACE = 2.0
+
 
 def player_eye(player):
     return (player.x + player.width * 0.5,

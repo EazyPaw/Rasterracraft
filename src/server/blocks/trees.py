@@ -26,6 +26,41 @@ class Leaves(Block):
         self.distance = 0
         self.persistent = False
 
+    def get_state_for_placement(self, location, **kwargs):
+        self.persistent = True
+        return self
+
+    def on_random_tick(self):
+        if self.persistent or self.location is None:
+            return
+        world = self.location.world
+        start = (self.location.x, self.location.y, self.location.z)
+        frontier = {start}
+        visited = {start}
+        unloaded = False
+        # In 1.8.9, a log can support leaves up to four face-connected steps away.
+        for _ in range(4):
+            next_frontier = set()
+            for x, y, z in frontier:
+                for pos in ((x - 1, y, z), (x + 1, y, z), (x, y - 1, z),
+                            (x, y + 1, z), (x, y, 1 - z)):
+                    if pos in visited or not 0 <= pos[1] < world.attribute.MAX_BUILD_HEIGHT:
+                        continue
+                    visited.add(pos)
+                    if not world.is_chunk_loaded(pos[0] // 16):
+                        unloaded = True
+                        continue
+                    block = world.get_block(*pos)
+                    if isinstance(block, Log):
+                        return
+                    if isinstance(block, Leaves):
+                        next_frontier.add(pos)
+            if not next_frontier:
+                break
+            frontier = next_frontier
+        if not unloaded and world.get_block(*start) is self:
+            world.break_block(*start, spawn_particles=False)
+
     def filter_explosion_drops(self, drops, chance):
         return drops
 

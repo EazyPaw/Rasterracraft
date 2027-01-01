@@ -174,7 +174,9 @@ class AquaticSkeleton(EntitySkeleton):
                 self.sound = self.channel.get_sound()
         if self.channel:
             volume = gain * beam["progress"] ** 2
-            self.channel.set_volume(left * volume, right * volume)
+            self.client.resources_manager.update_sound_gains(
+                self.channel, self.sound, left * volume, right * volume
+            )
 
     def guardian(self, render, center, t):
         e = self.entity

@@ -222,8 +222,10 @@ class PacketDispatcher(Generic[ContextT]):
 
 # The wire schema lives in one place.  Fields document the supported contract;
 # optional extra fields remain accepted during the migration for compatibility.
-packet_spec("ClientHello", SERVERBOUND, fields=("name", "mods"), required=("name",))
+packet_spec("ClientHello", SERVERBOUND, fields=("name", "mods", "client_info"), required=("name",))
 packet_spec("DisconnectAck", SERVERBOUND)
+packet_spec("PingProbe", CLIENTBOUND, fields=("id",), required=("id",))
+packet_spec("PingReply", SERVERBOUND, fields=("id",), required=("id",))
 packet_spec("PlayerMove", SERVERBOUND, fields=("sneaking", "sprinting", "facing", "flying", "look_angle", "move_axis", "jumping", "descending", "sequence", "mouse_active", "turn_tap"), required=("sequence", "move_axis", "jumping"))
 packet_spec("TeleportConfirm", SERVERBOUND, fields=("teleport_id",))
 packet_spec("ChunkReady", SERVERBOUND, fields=("rx", "world_id"), required=("rx",))
@@ -286,7 +288,7 @@ packet_spec("LightUpdate", CLIENTBOUND, fields=("rx", "format", "height", "sky_l
 packet_spec("BiomeUpdate", CLIENTBOUND, fields=("rx", "biome_array"), required=("rx", "biome_array"))
 packet_spec("UnloadChunk", CLIENTBOUND, fields=("rx",), required=("rx",))
 packet_spec("TimeUpdate", CLIENTBOUND, fields=("time", "daylight_cycle", "reduced_debug_info", "wall_jump_max"), required=("time",))
-packet_spec("WorldLoadStart", CLIENTBOUND, fields=("regions", "world_id", "environment", "height", "reset"), required=("regions",))
+packet_spec("WorldLoadStart", CLIENTBOUND, fields=("regions", "world_id", "environment", "height", "reset", "seed"), required=("regions",))
 packet_spec("WorldLoadComplete", CLIENTBOUND, fields=("regions",), required=("regions",))
 packet_spec("WeatherUpdate", CLIENTBOUND, fields=("weather", "remaining_ticks"), required=("weather",))
 packet_spec("Particle", CLIENTBOUND, fields=("particle_id", "x", "y", "z", "count", "motion", "data"), required=("particle_id",))

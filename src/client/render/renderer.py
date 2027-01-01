@@ -1196,7 +1196,7 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                 pygame.display.flip()
                 if mark:
                     mark("display_flip")
-                frame_ms = clock.tick(250)
+                frame_ms = clock.tick(self.client.settings.max_fps)
                 if mark:
                     mark("fps_limit")
                     scene = f"world:{self.client_world.environment}" if in_game else "menu"

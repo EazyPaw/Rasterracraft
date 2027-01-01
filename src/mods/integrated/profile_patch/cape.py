@@ -41,6 +41,7 @@ class Cape(BodyPart):
         self.previous = None
         self.points = None
         self.atlas = atlas
+        self.pixelate = True
         self._last_sample = None
         self.side = 0
         self.lean = 0.
@@ -56,6 +57,8 @@ class Cape(BodyPart):
         self.remainder = 0.
 
     def follow(self, model):
+        settings = getattr(getattr(model, "client", None), "settings", None)
+        self.pixelate = getattr(settings, "pixelate_capes", True)
         torso = model.body["body"]
         self.anchor = torso.anchor
         sign = model._facing_sign()
@@ -194,18 +197,31 @@ class Cape(BodyPart):
                 self.texture = self.base_texture = pygame.transform.scale(self.atlas.subsurface(LINING), size)
                 self._render_pivot = (size[0] / 2, 0)
             return
-        key = (scale, self.side, self.lean, self.turn, self.phase, tuple(map(tuple, self.points)))
+        key = (scale, self.pixelate, self.side, self.lean, self.turn, self.phase, tuple(map(tuple, self.points)))
         if key == self._last_transform_key:
             return
         self._last_transform_key = key
         sections = self._sections()
+        # Rasterize folds before sampling on a skin-pixel grid fixed to the
+        # shoulder. Moving bounds must not shift the sampling phase.
+        display_scale = scale
+        if self.pixelate:
+            scale = 3
         # Bound just the swept strip, including thickness and hem curvature.
         left = math.floor(min(p.x - w / 2 - 1.5 for p, _, w, _, _ in sections) * scale)
         top = math.floor(min(p.y - w / 2 - 1.5 for p, _, w, _, _ in sections) * scale)
         right = math.ceil(max(p.x + w / 2 + 1.5 for p, _, w, _, _ in sections) * scale)
         bottom = math.ceil(max(p.y + w / 2 + 1.5 for p, _, w, _, _ in sections) * scale)
+        if self.pixelate:
+            left -= left % scale
+            top -= top % scale
+            right += scale - right % scale
+            bottom += scale - bottom % scale
+        else:
+            right += 1
+            bottom += 1
         origin = V(-left, -top)
-        canvas = pygame.Surface((right - left + 1, bottom - top + 1), pygame.SRCALPHA)
+        canvas = pygame.Surface((right - left, bottom - top), pygame.SRCALPHA)
         previous = None
         for row, (axis, normal, width, shade, sag) in enumerate(sections):
             # The narrow side uses the actual atlas edge. Unroll the decorated
@@ -245,6 +261,12 @@ class Cape(BodyPart):
                             self._quad(canvas, self.atlas.get_at((11 + u, 0)), .55,
                                        a, b, b + depth, a + depth)
             previous = outer, edge, vertices
+        if self.pixelate:
+            grid = ((right - left) // scale, (bottom - top) // scale)
+            pixels = pygame.transform.scale(canvas, grid)
+            size = tuple(max(1, round(n * display_scale)) for n in grid)
+            canvas = pygame.transform.scale(pixels, size)
+            origin *= display_scale / scale
         self.texture = self.base_texture = canvas
         self._render_pivot = origin
 

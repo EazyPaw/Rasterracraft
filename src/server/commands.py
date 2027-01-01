@@ -118,6 +118,34 @@ class CommandExecutor:
                 )
         return message
 
+    @register_command("ping")
+    def ping_command(self, args, executor: Player | str):
+        if len(args) > 1:
+            raise ValueError("Usage: /ping [player or selector]")
+        online = tuple(self.server.players)
+        if args:
+            selected = self.target_selector(args[0], executor) or ()
+            players = [player for player in selected if player in online]
+            if not players:
+                raise ValueError("No matching online players")
+        else:
+            players = online
+            if not players:
+                return Text("No players online", TextColor.GRAY)
+
+        message = Text("Player ping\n", TextColor.GOLD)
+        for index, player in enumerate(players):
+            if index:
+                message += Text("\n")
+            message += Text(f"{player.name}  ", TextColor.GOLD)
+            latency = player.ping_ms
+            if latency is None:
+                message += Text("Unavailable", TextColor.GRAY)
+            else:
+                color = self._performance_color(latency, 100.0, 200.0, higher_is_better=False)
+                message += Text(f"{latency:.0f} ms", color)
+        return message
+
     @register_command("exec")
     def python_execute(self, args, executor: Player | str):
         """
@@ -384,13 +412,12 @@ class CommandExecutor:
 
         if args[0].lower() == "structure":
             structure_id = args[1].lower().removeprefix("minecraft:")
-            # Java 1.11 /locate monument.
-            # if structure_id in {"monument", "ocean_monument"}:
-            #     location = world.monuments.locate(origin_x, max_radius)
-            #     if location is None:
-            #         raise ValueError("Could not locate an ocean monument in this world")
-            #     x, y = location
-            #     return f"The nearest monument is at ({x}, {y}), {abs(x - origin_x)} blocks away"
+            if structure_id in {"monument", "ocean_monument"}:
+                location = world.monuments.locate(origin_x, max_radius, world=world)
+                if location is None:
+                    raise ValueError("Could not locate an ocean monument in this world")
+                x, y = location
+                return f"The nearest monument is at ({x}, {y}), {abs(x - origin_x)} blocks away"
             if structure_id in {"desert_pyramid", "desert_temple"}:
                 location = world.desert_pyramids.locate(origin_x, max_radius)
                 if location is None:
@@ -1021,7 +1048,7 @@ class CommandExecutor:
                 return f"Unknown or invalid command: {cmd}\n{e}"
             direct_query = (
                 (cmd == "gamerule" and len(args) < 2)
-                or cmd in {"tps", "mspt", "locate", "regions", "players"}
+                or cmd in {"tps", "mspt", "ping", "locate", "regions", "players"}
                 or (cmd in {"time", "weather"} and (not args or args[0] == "query"))
             )
             if not isinstance(executor, Player) or direct_query or not result:

@@ -60,9 +60,7 @@ def resolve_seed(client, override=None):
         meta = level.get("worlds", {}).get("overworld", {})
         if meta.get("seed") is not None:
             return seed_number(meta["seed"]), "seed.local"
-    # The existing multiplayer protocol does not publish the world seed. This
-    # stable fallback cannot reconstruct it; players can supply the real seed
-    # in the config GUI without installing anything on the server.
+    # Keep the scenery stable when the server omits the seed.
     identity = repr((getattr(client, "connection_target", None), client.client_world.id_name))
     seed = int.from_bytes(hashlib.blake2b(identity.encode(), digest_size=8).digest(), "big")
     return seed, "seed.unknown"

@@ -17,6 +17,7 @@ from src.server.blocks.support import SupportedBlock
 from src.server.entity import Entity
 from src.server.location import Location
 from src.server.material_class import create_block_for_placement
+from src.server.targeting import INTERACTION_REACH_GRACE
 from abc import ABC
 
 if TYPE_CHECKING:
@@ -52,7 +53,6 @@ class GameMode(ABC):
 
         target = self.player.choosing_block
         packet = {"__class__": "RightClick"}
-        context = None
         location = getattr(target, "location", None)
         if location is None and isinstance(target, AIR):
             # Compact chunks share one location-less AIR instance.  A void
@@ -70,34 +70,29 @@ class GameMode(ABC):
             positioned_air = AIR()
             positioned_air.location = location
             target = positioned_air
-        if location is not None:
-            packet.update(
-                {
-                    "x": int(location.x),
-                    "y": int(location.y),
-                    "z": int(location.z),
-                }
-            )
-            packet.update(self._block_selection_input())
-            get_context = getattr(
-                self.player.client.render, "get_placement_context", None
-            )
-            context = (
-                get_context(target, self.player) if callable(get_context) else None
-            )
-            if context is not None:
-                packet["context"] = {
-                    "hit_face": context.hit_face,
-                    "ray_direction": list(context.ray_direction),
-                    "target_z": int(context.target_z),
-                    "fore_place": bool(context.fore_place),
-                }
         self._item_use_request_active = True
         self._begin_local_bow_use()
         self._begin_local_blocking(target)
         world = self.player.client.client_world
-        changes = self._placement_prediction(target, context)
-        prediction_id = world.predict_blocks(changes) if changes else None
+        with getattr(self.player, "_movement_lock", nullcontext()):
+            context = None
+            if location is not None:
+                packet.update(x=int(location.x), y=int(location.y), z=int(location.z))
+                packet.update(self._block_selection_input())
+                get_context = getattr(self.player.client.render, "get_placement_context", None)
+                if callable(get_context):
+                    context = get_context(target, self.player)
+                if context is not None:
+                    packet["context"] = {
+                        "hit_face": context.hit_face,
+                        "ray_direction": list(context.ray_direction),
+                        "target_z": int(context.target_z),
+                        "fore_place": bool(context.fore_place),
+                    }
+            changes = self._placement_prediction(target, context)
+            prediction_id = world.predict_blocks(
+                changes, movement_sequence=getattr(self.player, "_movement_sequence", 0)
+            )
         self._send_block_action(packet, world, prediction_id)
 
     def _placement_prediction(self, target, context):
@@ -125,7 +120,7 @@ class GameMode(ABC):
             return {}
         dx = x + 0.5 - (player.x + player.width * 0.5)
         dy = y + 0.5 - (player.y + player.height * 0.5)
-        if dx * dx + dy * dy > (player.block_interaction_range + 0.75) ** 2:
+        if dx * dx + dy * dy > (player.block_interaction_range + INTERACTION_REACH_GRACE) ** 2:
             return {}
         block = block.get_state_for_placement(
             location, player=player, context=context,
@@ -145,6 +140,8 @@ class GameMode(ABC):
         changes = {(x, y, z): block}
         if isinstance(block, PairedBlock):
             other = block.get_counterpart_location_for(location)
+            if not world.get_block(other).replaceable:
+                return {}
             changes[(int(other.x), int(other.y), int(other.z))] = block.make_counterpart()
         for (block_x, block_y, block_z), placed in changes.items():
             if int(player.z) == block_z and any(

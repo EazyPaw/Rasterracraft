@@ -21,7 +21,7 @@ import src.server.biome as biome
 from src.server import save_manager
 from src.server.game_rules import GameRules
 from src.server.block_class import Block
-from src.server.blocks import AIR, FIRE, SNOW
+from src.server.blocks import AIR, FIRE, SNOW, STONE
 from src.server.damange_type import EXPLOSION, PLAYER_EXPLOSION, OUT_OF_WORLD
 from src.server.entity import Entity
 from src.server.generator import Generator
@@ -262,7 +262,10 @@ class World:
             self.generator, attribute.MAX_BUILD_HEIGHT,
             enabled=self.generate_structures and id_name == "overworld")
         from src.server.generator.monument import OceanMonuments
-        self.monuments = OceanMonuments(self.generator, self.generate_structures and id_name == "overworld")
+        self.monuments = OceanMonuments(
+            self.generator, self.generate_structures and id_name == "overworld",
+            attribute.MAX_BUILD_HEIGHT,
+        )
         self.end_fight = None
         if attribute.ENVIRONMENT == 1:
             from src.server.generator.end import EndStructures
@@ -947,6 +950,11 @@ class World:
     def update_entities(self):
         with self._entities_lock:
             entities = list(self.entities.values())
+        players = {
+            str(player.uuid): player for player in tuple(self.server.players)
+            if player.world is self
+        }
+        send_many = getattr(self.server, "send_client_sockets", None)
         timings: list[tuple[str, float, float, float]] = []
         for entity in entities:
             if entity.removed or entity.world is not self:
@@ -957,7 +965,7 @@ class World:
                 if entity.removed or getattr(entity, "_sent_revision", None) == entity.revision:
                     continue
                 entity._sent_revision = entity.revision
-                for player in self.server.players:
+                for player in players.values():
                     if entity.is_tracked_by(player):
                         self.server.send_client_socket(player, entity, "EntityUpdate")
                 continue
@@ -998,27 +1006,29 @@ class World:
                 or (tracking_ticks + entity.uuid.int) % 3 == 0
                 or urgent_state != getattr(entity, "_last_tracking_state", None)
             )
-            recipients = [
-                player
-                for player in self.server.players
+            recipients = {
+                player_id: player for player_id, player in players.items()
                 if entity.is_tracked_by(player)
-            ] if send_update else []
+            } if send_update else {}
             if send_update and entity.tracking_range:
-                current = {str(p.uuid) for p in recipients}
+                current = set(recipients)
                 previous = getattr(entity, "_tracking_players", set())
-                for player in self.server.players:
-                    if str(player.uuid) in previous - current and player.world is self:
+                for player_id in previous - current:
+                    if (player := players.get(player_id)) is not None:
                         self.server.send_client_socket(player, {"uuid": str(entity.uuid)}, "EntityRemove")
+                for player_id in current - previous:
+                    # A remove suppresses updates until the next explicit spawn.
+                    self.server.send_client_socket(recipients.pop(player_id), entity, "EntitySpawn")
                 entity._tracking_players = current
             tracked = time.perf_counter()
-            send_many = getattr(self.server, "send_client_sockets", None)
-            if callable(send_many):
-                send_many(recipients, entity, "EntityUpdate")
-            else:
-                for player in recipients:
-                    self.server.send_client_socket(player, entity, "EntityUpdate")
-            if recipients:
+            if send_update:
                 entity._last_tracking_state = urgent_state
+            if recipients:
+                if callable(send_many):
+                    send_many(recipients.values(), entity, "EntityUpdate")
+                else:
+                    for player in recipients.values():
+                        self.server.send_client_socket(player, entity, "EntityUpdate")
             finished = time.perf_counter()
             timings.append(
                 (
@@ -1036,8 +1046,8 @@ class World:
         with self._entities_lock:
             entities = list(self.entities.values())
         for entity in entities:
-            if (math.floor(entity.x) // 16 == rx
-                    or (entity.tracking_range and entity.is_tracked_by(player))):
+            # Range-tracked entities are sent by update_entities on entry.
+            if not entity.tracking_range and math.floor(entity.x) // 16 == rx:
                 self.server.send_client_socket(player, entity, "EntitySpawn")
 
     def get_block(self, x_loc: int | Location, y: int = None, z: int = None) -> Block:
@@ -1528,6 +1538,50 @@ class World:
 
     def is_chunk_loaded(self, x):
         return x in self.regions
+
+    def find_player_spawn(self) -> tuple[float, float]:
+        """Find a dry standing position in the actual foreground terrain."""
+        origin = int(self.spawn_point)
+        if self.structure_build_mode:
+            return float(origin), self.generator.get_spawn_height(origin)
+
+        max_height = self.attribute.MAX_BUILD_HEIGHT
+        hazards = {"cactus", "fire", "nether_portal", "end_portal"}
+        surface_height = getattr(self.generator, "get_layer_surface_height", None)
+        sea_level = getattr(self.generator, "sea_level", None)
+        radius = 512 if callable(surface_height) and sea_level is not None else 32
+
+        for distance in range(radius + 1):
+            for x in (origin - distance, origin + distance) if distance else (origin,):
+                if not self.is_chunk_loaded(x // 16):
+                    if (sea_level is not None and callable(surface_height)
+                            and surface_height(x, 0) < sea_level):
+                        continue
+                    self.generate_chunk(x // 16)
+                for y in range(max_height - 1, -1, -1):
+                    block = self.get_block(x, y, 0)
+                    if getattr(block, "is_fluid", False) or block.block_id in hazards:
+                        break
+                    tops = [box.max_y for box in block.get_collision_box()
+                            if box.min_x < 0.8 and box.max_x > 0.2]
+                    if not tops:
+                        continue
+                    feet_y = y + max(tops)
+                    if feet_y + 1.8 <= max_height:
+                        return x + 0.2, feet_y
+                    # Look for another column when the surface is obstructed.
+                    break
+
+        # A void or all-water preset still needs a place to stand.
+        if not self.is_chunk_loaded(origin // 16):
+            self.generate_chunk(origin // 16)
+        top = self.find_top_block(origin, 0)
+        floor = min(max_height - 3, top.location.y + 1) if top is not None else 0
+        self.set_block(STONE(), origin, floor, 0)
+        for y in (floor + 1, floor + 2):
+            if self.get_block(origin, y, 0).block_id != "air":
+                self.set_block(AIR(), origin, y, 0)
+        return origin + 0.2, float(floor + 1)
 
     def find_top_block(self, x, z) -> Block | None:
         if self.is_position_loaded(x, 0, z):

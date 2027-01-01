@@ -5,6 +5,7 @@ import pygame
 
 from src.client.GUI.button import Button
 from src.client.GUI.gui import GUI
+from src.client.GUI.options_menu import OptionsMenu
 from src.client.resources_manager import transkey
 
 
@@ -15,6 +16,7 @@ class PauseMenu(GUI):
         self.buttons = [
             Button(transkey("menu.returnToGame"), self.resume_game),
             Button(transkey("mods.title"), self.open_mods),
+            Button(transkey("menu.options"), self.open_options),
             Button(transkey("menu.returnToMenu"), self.return_to_menu),
         ]
 
@@ -53,6 +55,10 @@ class PauseMenu(GUI):
         from src.client.GUI.mods_menu import ModsMenu
         self.render.close_gui(self)
         self.render.show_gui(ModsMenu(self.render, self))
+
+    def open_options(self):
+        self.render.show_gui(OptionsMenu(self.render, self))
+        self.render.close_gui(self)
 
     def return_to_menu(self):
         self.render.close_gui(self)

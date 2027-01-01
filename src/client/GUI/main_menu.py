@@ -6,6 +6,7 @@ import pygame
 from src.client.GUI.button import Button
 from src.client.GUI.gui import GUI
 from src.client.GUI.multiplayer_menu import MultiplayerMenu
+from src.client.GUI.options_menu import OptionsMenu
 from src.client.GUI.saves_menu import SavesMenu
 from src.client.resources_manager import transkey
 from src.server.utils import client_method
@@ -33,6 +34,7 @@ class MainMenu(GUI):
         self.add_button(transkey("menu.singleplayer"), self.start_singleplayer)
         self.add_button(transkey("menu.multiplayer"), self.open_multiplayer)
         self.add_button(transkey("mods.title"), self.open_mods)
+        self.add_button(transkey("menu.options"), self.open_options)
         self.add_button(transkey("menu.quit"), client.shutdown)
 
     def add_button(
@@ -78,6 +80,13 @@ class MainMenu(GUI):
         from src.client.GUI.mods_menu import ModsMenu
         self.render.close_gui(self)
         self.render.show_gui(ModsMenu(self.render, self))
+
+    def open_options(self):
+        if self.starting_world:
+            return
+        options = OptionsMenu(self.render, self)
+        self.render.close_gui(self)
+        self.render.show_gui(options)
 
     def draw(self):
         """绘制主菜单：布局按钮、背景、Logo 和页脚"""

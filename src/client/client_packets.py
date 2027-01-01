@@ -142,6 +142,12 @@ def _handle_disconnect(packet: dict, client: "Client") -> None:
     client.show_disconnect("disconnect.disconnected", reason)
 
 
+@CLIENT_PACKET_DISPATCHER.handler("PingProbe")
+def _handle_ping_probe(packet: dict, client: "Client") -> None:
+    if type(packet["id"]) is int:
+        client.sent_packet(make_packet("PingReply", id=packet["id"]))
+
+
 @CLIENT_PACKET_DISPATCHER.handler("Chunk")
 def _handle_chunk(packet: dict, client: "Client") -> None:
     pool = client.chunk_load_pool
@@ -155,15 +161,16 @@ def _handle_player_movement_state(packet: dict, client: "Client") -> None:
     if player is not None:
         # Replay and local prediction both mutate the same player physics state.
         with player._movement_lock:
-            # Replaying pre-break inputs on predicted air advances the player
-            # too soon. The server sends the break result before later states.
-            if client.client_world.movement_predates_pending_break(packet["sequence"]):
+            # Replaying earlier inputs on predicted terrain uses the wrong
+            # collision geometry. The edit result arrives before later states.
+            if client.client_world.movement_predates_pending_terrain_change(packet["sequence"]):
                 return
             player.reconcile_movement(packet)
 
 
 @CLIENT_PACKET_DISPATCHER.handler("Teleport")
 def _handle_teleport(packet: dict, client: "Client") -> None:
+    client.client_world.clear_block_predictions()
     client.server_player_uuid = packet.get(
         "uuid", getattr(client, "server_player_uuid", None)
     )
@@ -441,6 +448,8 @@ def _handle_world_load_start(packet: dict, client: "Client") -> None:
         client.client_player.portal_strength = 0.0
     client.client_world.id_name = str(packet.get("world_id", "overworld"))
     client.client_world.environment = int(packet.get("environment", 0))
+    seed = packet.get("seed")
+    client.client_world.seed = seed if type(seed) is int else None
     client.client_world.y_max = int(packet.get("height", 256))
     client.handle_initial_world_start(packet["regions"])
 

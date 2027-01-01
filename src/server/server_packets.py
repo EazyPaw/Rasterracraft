@@ -5,7 +5,7 @@ import math
 from src.server.entity import Entity
 from src.server import debug_stick
 from src.server.block_class import PlacementContext
-from src.server.dragon_geometry import DragonPart
+from src.server.dragon_geometry import DragonPart, damage_targets
 from src.server.location import Location
 from src.server.inventory import (
     close_open_inventory_containers,
@@ -14,9 +14,12 @@ from src.server.inventory import (
     stack_to_payload,
 )
 from src.server.item_class import EmptyItemStack
+from src.server.material_class import BlockItem
 from src.server.particles import ParticleEffect
 from src.server.player import Player
-from src.server.targeting import block_placement_context, pick_entity, pick_hovered_block
+from src.server.targeting import (
+    INTERACTION_REACH_GRACE, block_placement_context, pick_entity, pick_hovered_block,
+)
 from src.server.world_class import Chunk
 from src.server.structure import apply_structure_mask
 from src.protocol import (
@@ -152,6 +155,16 @@ def _find_attack_target(player: Player, target_uuid: str):
     return None
 
 
+def _entity_distance_squared(player: Player, target: Entity) -> float:
+    horizontal_gap = max(
+        target.x - (player.x + player.width), player.x - (target.x + target.width), 0.0,
+    )
+    vertical_gap = max(
+        target.y - (player.y + player.height), player.y - (target.y + target.height), 0.0,
+    )
+    return horizontal_gap * horizontal_gap + vertical_gap * vertical_gap
+
+
 def _can_player_reach_entity(player: Player, target: Entity) -> bool:
     if target is player or getattr(target, "world", None) is not player.world:
         return False
@@ -164,20 +177,8 @@ def _can_player_reach_entity(player: Player, target: Entity) -> bool:
     mode = getattr(getattr(player, "gamemode", None), "name_id", "survival")
     if mode == "spectator":
         return False
-    horizontal_gap = max(
-        target.x - (player.x + player.width),
-        player.x - (target.x + target.width),
-        0.0,
-    )
-    vertical_gap = max(
-        target.y - (player.y + player.height),
-        player.y - (target.y + target.height),
-        0.0,
-    )
-    reach = max(0.0, float(getattr(player, "interact_range", 5.0)))
-    return (
-        horizontal_gap * horizontal_gap + vertical_gap * vertical_gap <= reach * reach
-    )
+    reach = max(0.0, float(getattr(player, "interact_range", 5.0))) + INTERACTION_REACH_GRACE
+    return _entity_distance_squared(player, target) <= reach * reach
 
 
 def _can_player_reach_block(player: Player, x: int, y: int, z: int) -> bool:
@@ -271,8 +272,6 @@ def _validate_block_selection(packet, player, position, *, allow_air=False):
 
 
 def _process_right_click(packet: dict, player: Player) -> None:
-    if not _allow_action_this_tick(player, "right_click"):
-        return
     if player.health <= 0 or player.sleeping:
         return
 
@@ -294,67 +293,62 @@ def _process_right_click(packet: dict, player: Player) -> None:
             and x // 16 in player.client_loaded_regions
             and world.is_chunk_loaded(x // 16)
         )
-        if position_loaded:
-            context = (
-                _validate_block_selection(packet, player, position, allow_air=True)
-                if "selection" in packet
-                else _read_placement_context(packet, player, z)
-            )
-            if context is None:
-                return
-            target = world.get_block(x, y, z)
-            target_is_air = getattr(target, "block_id", "air") in ("air", "water")
+        if not position_loaded or not _can_player_reach_block(player, x, y, z):
+            return
 
-            # AIR 坐标是方块物品的放置目标，而不是可交互方块。它的最终
-            # 距离会在 Player.place_block_item 中按放置位置再次校验。
-            if not target_is_air:
-                if not _can_player_reach_block(player, x, y, z):
-                    return
-                held = player.inventory[player.selected_slot]
-                item_used_on_block = not held.is_empty() and bool(
-                    target.accepts_item_use(held.material)
-                )
-                from src.server.material_class import BlockItem
-                placing = getattr(player, "sneaking", False) and isinstance(held.material, BlockItem)
-                handled = not placing and bool(target.on_right_click(player))
-                if not handled and not held.is_empty():
-                    handled = bool(target.on_use(player, held.material))
-                    item_used_on_block = handled
-                if handled:
-                    if item_used_on_block:
-                        player.apply_item_event(
-                            held, "on_successful_block_use", target
-                        )
-                    player.clear_eating()
-                    player.clear_blocking()
-                    player.sync_inventory()
-                    player.attack_animation_ticks = max(
-                        player.attack_animation_ticks, 6
-                    )
-                    forward_packet_to_others(
-                        player, player, mode="entity_update"
-                    )
-                    return
+        # The client chooses a face at click time. Resolve the destination from
+        # that face and the current world, even if the eye or selection has changed.
+        if "context" not in packet and "selection" in packet:
+            context = _validate_block_selection(packet, player, position, allow_air=True)
+            if context is None:
+                context = _read_placement_context(packet, player, z)
+        else:
+            context = _read_placement_context(packet, player, z)
+        if context is None:
+            return
+
+        target = world.get_block(x, y, z)
+        if target.location is None and target.block_id == "air":
+            # Empty cells can share a location-less AIR instance.
+            target = type(target)()
+            target.location = Location(world, x, y, z)
+        if target.block_id not in ("air", "water"):
+            held = player.inventory[player.selected_slot]
+            item_used_on_block = not held.is_empty() and bool(target.accepts_item_use(held.material))
+            placing = player.sneaking and isinstance(held.material, BlockItem)
+            handled = not placing and bool(target.on_right_click(player))
+            if not handled and not held.is_empty():
+                handled = bool(target.on_use(player, held.material))
+                item_used_on_block = handled
+            if handled:
+                if item_used_on_block:
+                    player.apply_item_event(held, "on_successful_block_use", target)
+                player.clear_eating()
+                player.clear_blocking()
+                player.sync_inventory()
+                player.attack_animation_ticks = max(player.attack_animation_ticks, 6)
+                forward_packet_to_others(player, player, mode="entity_update")
+                return
 
     if player.use_held_item(target=target, context=context):
         player.attack_animation_ticks = max(player.attack_animation_ticks, 6)
         forward_packet_to_others(player, player, mode="entity_update")
 
 
-def _allow_action_this_tick(player: Player, action: str) -> bool:
-    current_tick = int(getattr(player.world.server, "server_ticks", 0))
-    action_ticks = getattr(player, "_last_action_ticks", None)
-    if action_ticks is None:
-        action_ticks = {}
-        player._last_action_ticks = action_ticks
-    if action_ticks.get(action) == current_tick:
-        return False
-    action_ticks[action] = current_tick
-    return True
-
-
 SERVER_PACKET_DISPATCHER = PacketDispatcher[Player](SERVERBOUND)
 _MAX_QUEUED_INPUTS = 100
+_MAX_MOVEMENT_CREDIT = 10
+_MAX_MOVEMENT_STEPS_PER_TICK = 4
+_WORLD_INPUTS = frozenset({
+    "BreakBlock", "RightClick", "AttackEntity", "InteractEntity", "PickupItem",
+    "DebugStickAction", "StructureEdit",
+})
+_ORDERED_INPUTS = _WORLD_INPUTS | {
+    "PlayerAction", "SelectHotbarSlot", "SaveHotbar", "LoadHotbar",
+    "WorkstationAction", "MerchantAction", "CloseChest",
+    "CloseFurnace", "CloseBrewingStand",
+}
+_INVENTORY_PREFIXES = ("Inventory", "Container", "Crafting", "Creative")
 
 _SPECTATOR_BLOCKED_PACKETS = frozenset(
     {
@@ -394,11 +388,8 @@ def decode_packet(packet: dict, player: Player) -> None:
             return
         if decoded.name == "DebugStickAction" and not debug_stick.can_inspect(player):
             return
-        if decoded.name in {"BreakBlock", "DebugStickAction"} or (
-            decoded.name == "PlayerAction"
-            and decoded.get("action") in ("continue_breaking", "abort_breaking")
-        ):
-            # A break changes the terrain used by all following movement inputs.
+        if decoded.name in _ORDERED_INPUTS or decoded.name.startswith(_INVENTORY_PREFIXES):
+            # Movement, terrain edits and changes to the held item share wire order.
             if len(player._movement_inputs) < _MAX_QUEUED_INPUTS:
                 player._movement_inputs.append(decoded)
             else:
@@ -419,7 +410,7 @@ def _dispatch_player_packet(packet: Packet, player: Player) -> None:
             if any(word in packet.name for word in ("Inventory", "Container", "Crafting")):
                 player.sync_inventory()
             return
-        inventory_action = packet.name.startswith(("Inventory", "Container", "Crafting", "Creative"))
+        inventory_action = packet.name.startswith(_INVENTORY_PREFIXES)
         merchant_open = inventory_action and any(
             container_id.startswith("merchant:")
             for container_id in tuple(getattr(player, "open_inventory_containers", ()))
@@ -449,7 +440,13 @@ def _acknowledge_block_prediction(packet: Packet, player: Player) -> None:
 
 
 def process_player_inputs(player: Player) -> None:
-    # Drain mining actions in wire order, with at most one physics step per tick.
+    # Recover a short burst after missed input ticks while averaging at most one
+    # movement step per server tick. Extra packets cannot grant movement credit.
+    tick = int(getattr(player.world.server, "server_ticks", 0))
+    previous_tick = getattr(player, "_movement_credit_tick", tick - 1)
+    credit = min(_MAX_MOVEMENT_CREDIT, getattr(player, "_movement_credit", 0) + tick - previous_tick)
+    steps_remaining = _MAX_MOVEMENT_STEPS_PER_TICK
+    player._movement_credit_tick = tick
     for _ in range(len(player._movement_inputs)):
         if not player._movement_inputs:
             break
@@ -459,19 +456,31 @@ def process_player_inputs(player: Player) -> None:
             and not player.is_awaiting_teleport_confirmation
         )
         if isinstance(command, Packet):
-            if can_act:
+            needs_active_player = command.name in _WORLD_INPUTS or (
+                command.name == "PlayerAction" and command.get("action") != "wake_up"
+            )
+            if can_act or not needs_active_player:
                 _dispatch_player_packet(command, player)
             else:
                 _acknowledge_block_prediction(command, player)
         else:
-            if can_act:
-                _simulate_player_input(command, player)
-            break
+            if credit <= 0 or steps_remaining <= 0:
+                player._movement_inputs.appendleft(command)
+                break
+            if can_act and _simulate_player_input(command, player):
+                credit -= 1
+                steps_remaining -= 1
+    player._movement_credit = 0 if player.is_awaiting_teleport_confirmation else credit
 
 
 @SERVER_PACKET_DISPATCHER.handler("DisconnectAck")
 def _handle_disconnect_ack(packet: dict, player: Player) -> None:
     player.world.server.acknowledge_disconnect(player)
+
+
+@SERVER_PACKET_DISPATCHER.handler("PingReply")
+def _handle_ping_reply(packet: dict, player: Player) -> None:
+    player.accept_ping_reply(packet["id"])
 
 
 @SERVER_PACKET_DISPATCHER.handler("PlayerMove")
@@ -490,13 +499,11 @@ def _handle_player_move(packet: dict, player: Player) -> None:
     except (KeyError, TypeError, ValueError, OverflowError):
         return
     if sequence > getattr(player, "_last_queued_input", -1) and len(player._movement_inputs) < _MAX_QUEUED_INPUTS:
-        # Item-use packets are handled on the socket thread. Preserve the
-        # server's blocking state before subsequent packets change it.
-        player._movement_inputs.append({**packet, "blocking": bool(getattr(player, "blocking", False))})
+        player._movement_inputs.append(dict(packet))
         player._last_queued_input = sequence
 
 
-def _simulate_player_input(packet: dict, player: Player) -> None:
+def _simulate_player_input(packet: dict, player: Player) -> bool:
     """The client predicts movement; collision, impulses and cooldowns run here."""
     try:
         sequence = int(packet["sequence"])
@@ -504,21 +511,19 @@ def _simulate_player_input(packet: dict, player: Player) -> None:
         facing = int(packet.get("facing", player.facing))
         look = float(packet.get("look_angle", player.look_angle))
     except (TypeError, ValueError, OverflowError):
-        return
+        return False
     if axis not in (-1, 0, 1) or facing not in (0, 1) or not math.isfinite(look):
-        return
+        return False
     if sequence <= getattr(player, "_last_input_sequence", -1):
-        return
-    current_tick = int(getattr(player.world.server, "server_ticks", 0))
-    if getattr(player, "_last_input_tick", -1) == current_tick:
-        return
+        return False
     if (not player.world.is_chunk_loaded(int(player.x // 16))
             or int(player.x // 16) not in player.client_loaded_regions):
-        return
+        return False
     mode = getattr(player.gamemode, "name_id", "survival")
     player.no_physics = mode == "spectator"
     player.flying = mode == "spectator" or (mode == "creative" and packet.get("flying") is True)
     controls = dict(packet)
+    controls["blocking"] = player.blocking
     controls["look_angle"] = max(-90.0, min(90.0, look))
     controls["sprinting"] = packet.get("sprinting") is True and (mode != "survival" or player.food_level > 6)
     previous_x, previous_y = player.x, player.y
@@ -543,7 +548,6 @@ def _simulate_player_input(packet: dict, player: Player) -> None:
         player.motion.x = 0.0
     player.record_server_movement(previous_y, was_on_ground, abs(player.x - previous_x))
     player.on_moving()
-    player._last_input_tick = current_tick
     player._last_input_sequence = sequence
     player.world.server.send_client_socket(player, {
         "__class__": "PlayerMovementState", "sequence": sequence,
@@ -557,6 +561,7 @@ def _simulate_player_input(packet: dict, player: Player) -> None:
         "turn_target": player.turn_target, "turn_ticks": player.turn_ticks,
     }, "Forward")
     forward_packet_to_others(player, player, mode="entity_update")
+    return True
 
 
 @SERVER_PACKET_DISPATCHER.handler("TeleportConfirm")
@@ -606,9 +611,6 @@ def _handle_player_action(packet: dict, player: Player) -> None:
         return
     position = _read_block_position(packet)
     if position is not None:
-        if "selection" in packet and _validate_block_selection(packet, player, position) is None:
-            player.clear_breaking()
-            return
         player.request_breaking(*position)
 
 
@@ -618,9 +620,6 @@ def _handle_break_block(packet: dict, player: Player) -> None:
         return
     position = _read_block_position(packet)
     if position is not None:
-        if "selection" in packet and _validate_block_selection(packet, player, position) is None:
-            player.clear_breaking()
-            return
         player.finish_breaking(*position)
 
 
@@ -673,28 +672,28 @@ def _handle_pickup_item(packet: dict, player: Player) -> None:
 def _handle_attack_entity(packet: dict, player: Player) -> None:
     if player.sleeping or player.health <= 0:
         return
-    direction = packet.get("direction")
-    if direction is None:
-        angle = math.radians(player.look_angle)
-        facing = 1.0 if player.facing == 1 else -1.0
-        direction = facing * math.cos(angle), facing * math.sin(angle)
-    candidates = (*tuple(player.world.entities.values()),
-                  *tuple(player.world.server.players))
-    target = pick_entity(player, player.world, candidates, direction)
-    current_tick = int(getattr(player.world.server, "server_ticks", 0))
-    if (
-        target is not None
-        and current_tick != int(getattr(player, "_last_attack_tick", -1))
-        and _can_player_reach_entity(player, target)
-    ):
-        player._last_attack_tick = current_tick
-        player.clear_breaking()
-        player.clear_eating(sync=True)
-        player.clear_blocking(sync=True)
-        player.clear_bow_use(sync=True)
-        player.attack_animation_ticks = player.attack_animation_duration
-        player.attack(target)
-        forward_packet_to_others(player, player, mode="entity_update")
+    target = _find_attack_target(player, packet.get("uuid", ""))
+    if target is None:
+        return
+    if callable(getattr(target, "get_damage_parts", None)):
+        # The ray selects a dragon part when its pose still matches the client.
+        parts = [part for part in damage_targets(target) if _can_player_reach_entity(player, part)]
+        if not parts:
+            return
+        hit = pick_entity(player, player.world, (target,), packet.get("direction"))
+        if hit is not None and _can_player_reach_entity(player, hit):
+            target = hit
+        else:
+            target = min(parts, key=lambda part: _entity_distance_squared(player, part))
+    elif not _can_player_reach_entity(player, target):
+        return
+    player.clear_breaking()
+    player.clear_eating(sync=True)
+    player.clear_blocking(sync=True)
+    player.clear_bow_use(sync=True)
+    player.attack_animation_ticks = player.attack_animation_duration
+    player.attack(target)
+    forward_packet_to_others(player, player, mode="entity_update")
 
 
 @SERVER_PACKET_DISPATCHER.handler("InteractEntity")
@@ -1115,24 +1114,8 @@ def _resolve_respawn_position(player: Player):
         server.send_chat_to_player(player, "Your home bed was missing or obstructed.")
 
     respawn_world = player.world.server.worlds["overworld"]
-    spawn_x = int(getattr(respawn_world, "spawn_point", 0))
-    if not respawn_world.is_chunk_loaded(spawn_x // 16):
-        respawn_world.generate_chunk(spawn_x // 16)
-    block = respawn_world.find_top_block(spawn_x, 0)
-    if block is None:
-        for distance in range(1, 9):
-            for x in (spawn_x - distance, spawn_x + distance):
-                if not respawn_world.is_chunk_loaded(x // 16):
-                    continue
-                block = respawn_world.find_top_block(x, 0)
-                if block is not None:
-                    return respawn_world, float(x), block.location.y + 1, 0
-    if block is not None:
-        spawn_y = block.location.y + 1
-    else:
-        height_getter = getattr(respawn_world.generator, "get_spawn_height", None)
-        spawn_y = height_getter(spawn_x) if callable(height_getter) else 100.0
-    return respawn_world, float(spawn_x), float(spawn_y), 0
+    x, y = respawn_world.find_player_spawn()
+    return respawn_world, x, y, 0
 
 
 def _read_structure_point(value) -> tuple[int, int, int] | None:
@@ -1223,10 +1206,14 @@ def forward_packet_to_others(packet, player: Player, mode=0):
                     other_player, packet, "Forward"
                 )
     elif mode == "entity_update":
-        for other_player in player.world.server.players:
-            if other_player != player and other_player.world is player.world and other_player.is_loading_position(
-                int(player.x), int(player.y), 0
-            ):
-                other_player.world.server.send_client_socket(
-                    other_player, packet, "EntityUpdate"
-                )
+        server = player.world.server
+        recipients = [
+            other for other in server.players
+            if other is not player and player.is_tracked_by(other)
+        ]
+        send_many = getattr(server, "send_client_sockets", None)
+        if callable(send_many):
+            send_many(recipients, packet, "EntityUpdate")
+        else:
+            for other in recipients:
+                server.send_client_socket(other, packet, "EntityUpdate")
