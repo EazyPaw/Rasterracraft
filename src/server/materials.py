@@ -3198,6 +3198,11 @@ def get_block_item(block):
     return material_type()
 
 
+def get_registered_material_ids() -> tuple[str, ...]:
+    return tuple(key if namespace == "minecraft" else f"{namespace}:{key}"
+                 for namespace, entries in _material_registry.items() for key in entries)
+
+
 def get_material_by_id(material_id: str):
     material_id = str(material_id)
     if ":" in material_id:

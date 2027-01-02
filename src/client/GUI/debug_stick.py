@@ -232,6 +232,8 @@ class DebugStickGUI(GUI):
             pygame.MOUSEWHEEL,
         }
         for event in events[:]:
+            if event.type == pygame.WINDOWFOCUSLOST:
+                self.input.handle_event(event)
             if event.type not in input_events:
                 continue
             events.remove(event)

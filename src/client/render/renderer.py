@@ -1157,6 +1157,9 @@ class Render(WeatherMixin, SkyMixin, BlockRenderMixin):
                         self._begin_gui_layer()
                     elif not offscreen_effect_frame:
                         self.draw_status_effect_overlay()
+                    title_overlay = getattr(self.client, "title_overlay", None)
+                    if title_overlay is not None:
+                        title_overlay.draw(self)
                     self.draw_gui()
                     from src.client.bossbar import draw_boss_bars
                     draw_boss_bars(self)

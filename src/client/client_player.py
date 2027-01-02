@@ -89,6 +89,7 @@ class ClientPlayer(Entity):
             game_mode_type = SurvivalMode
         self.game_mode = game_mode_type(self)
         self.fore_place = False
+        self._command_look_mouse = None
         self.portal_effect_ticks = 0
         self.portal_effect_duration = 80
         self.portal_strength = 0.0
@@ -118,6 +119,11 @@ class ClientPlayer(Entity):
         look_angle = math.degrees(math.atan2(dy, max(abs(dx), 1.0e-12)))
         return facing, look_angle * direction
 
+    def apply_command_look(self, facing, look_angle):
+        self.facing = int(facing == 1)
+        self.look_angle = float(look_angle)
+        self._command_look_mouse = pygame.mouse.get_pos()
+
     def update_mouse_look(self) -> None:
         """Make authoritative local look state point at the visible cursor."""
         render = self.client.render
@@ -131,11 +137,12 @@ class ClientPlayer(Entity):
         visual_center_y = float(self.skeleton._visual_center[1])
         eye_height = float(getattr(self, "eye_height", self.height * 0.85))
         eye_screen_y = player_screen_y - (eye_height - visual_center_y) * block_size
-        self.facing, self.look_angle = self._mouse_look_from_screen(
-            pygame.mouse.get_pos(),
-            (player_screen_x, eye_screen_y),
-            self.facing,
-        )
+        mouse = pygame.mouse.get_pos()
+        if mouse != getattr(self, "_command_look_mouse", None):
+            self._command_look_mouse = None
+            self.facing, self.look_angle = self._mouse_look_from_screen(
+                mouse, (player_screen_x, eye_screen_y), self.facing,
+            )
         buttons = pygame.mouse.get_pressed()
         if (buttons[0] or buttons[2] or getattr(self, "_mouse_turn_requested", False)) and not self.client.game_manager.gameplay_input_blocked():
             self.face_cursor()

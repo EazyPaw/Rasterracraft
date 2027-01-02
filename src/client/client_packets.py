@@ -168,6 +168,12 @@ def _handle_player_movement_state(packet: dict, client: "Client") -> None:
             player.reconcile_movement(packet)
 
 
+@CLIENT_PACKET_DISPATCHER.handler("PlayerLook")
+def _handle_player_look(packet: dict, client: "Client") -> None:
+    if client.client_player is not None:
+        client.client_player.apply_command_look(packet["facing"], packet["look_angle"])
+
+
 @CLIENT_PACKET_DISPATCHER.handler("Teleport")
 def _handle_teleport(packet: dict, client: "Client") -> None:
     client.client_world.clear_block_predictions()
@@ -480,6 +486,11 @@ def _handle_particle(packet: dict, client: "Client") -> None:
     client.particle_manager.handle_packet(packet)
 
 
+@CLIENT_PACKET_DISPATCHER.handler("StopSound")
+def _handle_stop_sound(packet: dict, client: "Client") -> None:
+    client.resources_manager.stop_sound(packet.get("sound_id"), packet.get("category"))
+
+
 @CLIENT_PACKET_DISPATCHER.handler("SoundEffect")
 def _handle_sound_effect(packet: dict, client: "Client") -> None:
     sound_id = packet.get("sound_id", "")
@@ -487,9 +498,13 @@ def _handle_sound_effect(packet: dict, client: "Client") -> None:
         client.client_world.elder_appearance_start = time.perf_counter()
     volume = float(packet.get("volume", 1.0))
     sound_options = {"pitch": float(packet["pitch"])} if "pitch" in packet else {}
+    if "category" in packet:
+        sound_options["category"] = str(packet["category"])
     if packet.get("global", False):
         client.resources_manager.play_sound(sound_id, volume=volume, **sound_options)
     else:
+        if "radius" in packet:
+            sound_options["radius"] = float(packet["radius"])
         client.client_world.play_sound(
             sound_id,
             float(packet.get("x", 0.0)),
@@ -856,6 +871,16 @@ def _handle_portal_effect(packet: dict, client: "Client") -> None:
         return
     player.portal_effect_duration = max(1, int(packet.get("duration", 80)))
     player.portal_effect_active = packet.get("active", True) is True
+
+
+@CLIENT_PACKET_DISPATCHER.handler("CommandSuggestions")
+def _handle_command_suggestions(packet: dict, client: "Client") -> None:
+    client.command_suggestions = packet
+
+
+@CLIENT_PACKET_DISPATCHER.handler("Title")
+def _handle_title(packet: dict, client: "Client") -> None:
+    client.title_overlay.receive(packet)
 
 
 @CLIENT_PACKET_DISPATCHER.handler("ChatMessage")

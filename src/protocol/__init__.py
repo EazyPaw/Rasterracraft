@@ -7,6 +7,8 @@ logic in their respective handler modules.
 
 from .core import (
     CLIENTBOUND,
+    MAX_CHAT_LENGTH,
+    MAX_COMMAND_LENGTH,
     SERVERBOUND,
     Direction,
     Packet,
@@ -22,6 +24,8 @@ from .core import (
 )
 
 __all__ = [
+    "MAX_CHAT_LENGTH",
+    "MAX_COMMAND_LENGTH",
     "CLIENTBOUND",
     "SERVERBOUND",
     "Direction",

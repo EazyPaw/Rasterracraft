@@ -40,7 +40,7 @@ from src.server.performance import TickPerformanceMonitor
 from src.server.packet_sender import PacketSender, msgpack_default as _msgpack_default
 from src.server.player_identity import player_uuid_from_name
 from src.server.server_packets import encode_packet, decode_packet
-from src.server.text import Text
+from src.server.text import Text, TextColor, is_gradient_text_color, parse_solid_text_color
 from src.server.utils import recv_exact, set_client, set_server
 from src.server.world_class import Weather, World, WorldAttribute
 from src.server.debug_stick import tick_inspection
@@ -136,17 +136,12 @@ class Server:
                 return
             if inp == "":
                 continue
-            if inp[0] == "/":
-                inp = inp[1:]
-            cmd = inp.split()
-            if not cmd:
-                continue
-            result = self.command_executor.execute_command("server_cmd", cmd)
-            if isinstance(result, Text):
-                result = result.to_plain_string()
-            else:
-                result = result.replace("§c", "\x1b[31;21m")
-            logging.info(result)
+            self.register_event(self._run_console_command, inp)
+
+    def _run_console_command(self, text):
+        result = self.command_executor.execute_command("server_cmd", text)
+        if result is not None:
+            logging.info(result.to_plain_string() if isinstance(result, Text) else str(result))
 
     def register_event(self, func, *args, ticks=1):
         tick = self.ticks + ticks
@@ -469,6 +464,8 @@ class Server:
 
             tick_started = time.perf_counter()
             self.tick()
+            if not self.running:
+                break
             events_started = time.perf_counter()
             self.process_events()
             self.last_tick_sections_ms["events"] = (
@@ -579,6 +576,10 @@ class Server:
             game_rules=game_rules,
         )
         self.worlds["overworld"].world_time = world_time
+        self.worlds["overworld"].spawn_point = int(world_meta.get("spawn_x", 0))
+        self.worlds["overworld"].spawn_height = world_meta.get("spawn_y")
+        self.worlds["overworld"].spawn_angle = world_meta.get("spawn_angle")
+        self.worlds["overworld"].difficulty = world_meta.get("difficulty", "normal")
         if self.save_id:
             settings_writer = getattr(
                 self.worlds["overworld"].generator, "to_settings_dict", None
@@ -641,6 +642,10 @@ class Server:
             game_rules=game_rules,
         )
         self.worlds["nether"].world_time = int(nether_meta.get("world_time", world_time))
+        self.worlds["nether"].spawn_point = int(nether_meta.get("spawn_x", 0))
+        self.worlds["nether"].spawn_height = nether_meta.get("spawn_y")
+        self.worlds["nether"].spawn_angle = nether_meta.get("spawn_angle")
+        self.worlds["nether"].difficulty = self.worlds["overworld"].difficulty
         self.worlds["nether"].queue_saved_entities(nether_meta.get("entities", ()))
         self.worlds["nether"].disable_mob_generation = bool(nether_meta.get("disable_mob_generation", False))
         end_meta = (self.level_data or {}).get("worlds", {}).get("end", {})
@@ -649,9 +654,23 @@ class Server:
             game_rules=game_rules,
         )
         self.worlds["end"].world_time = int(end_meta.get("world_time", 0))
+        self.worlds["end"].spawn_point = int(end_meta.get("spawn_x", 0))
+        self.worlds["end"].spawn_height = end_meta.get("spawn_y")
+        self.worlds["end"].spawn_angle = end_meta.get("spawn_angle")
+        self.worlds["end"].difficulty = self.worlds["overworld"].difficulty
         self.worlds["end"].queue_saved_entities(end_meta.get("entities", ()))
         self.worlds["end"].end_fight.restore(end_meta.get("dragon_fight", {}))
         self.worlds["end"].disable_mob_generation = bool(end_meta.get("disable_mob_generation", False))
+        for name, metadata in (("overworld", world_meta), ("nether", nether_meta), ("end", end_meta)):
+            world = self.worlds[name]
+            stored_chunks = metadata.get("forced_chunks", ())
+            if not isinstance(stored_chunks, (list, tuple)):
+                continue
+            for rx in stored_chunks[:256]:
+                if type(rx) is int and -1_875_000 <= rx <= 1_875_000:
+                    world.forced_chunks.add(rx)
+                    if not world.is_chunk_loaded(rx):
+                        world.generate_chunk(rx)
         self.initialized = True
         self.mod_manager.in_game = True
         host = getattr(self, "mod_host", None)
@@ -678,10 +697,16 @@ class Server:
             if probe_players:
                 player.send_ping_probe()
             player.tick_server()
+        from src.server.server_packets import process_player_commands
+        for player in tuple(self.players):
+            if getattr(player, "_command_inputs", None):
+                process_player_commands(player)
+            if getattr(self, "_closing", False):
+                return
         finish_section("players")
         for world in self.worlds.values():
             if game_rule_enabled(world, "doDaylightCycle"):
-                world.world_time = (world.world_time + 1) % 24000
+                world.world_time += 1
             world.tick_weather()
             from src.server.entity_spawning import tick_nether_spawning, tick_monster_spawning
             tick_monster_spawning(world)
@@ -748,7 +773,7 @@ class Server:
             ):
                 continue
             if game_rule_enabled(world, "doDaylightCycle"):
-                world.world_time = 0
+                world.world_time += (-world.world_time) % 24000
             set_weather = getattr(world, "set_weather", None)
             if callable(set_weather):
                 set_weather("clear")
@@ -776,6 +801,7 @@ class Server:
             mode_name = mode_name or player_data.get("gamemode")
         if not mode_name and self.level_data:
             mode_name = self.level_data.get("game_mode")
+        mode_name = mode_name or getattr(self, "default_command_gamemode", None)
         mode_name = str(mode_name or "survival").lower()
 
         from src.client.game_mode import get_gamemode_by_id
@@ -896,6 +922,7 @@ class Server:
         )
         if "spawn_point" in data:
             player.spawn_point = data["spawn_point"]
+        player.command_tags = {str(tag) for tag in data.get("command_tags", ())}
         # 恢复玩家的游戏模式（优先读取玩家存档，回退到世界默认模式）
         player.set_gamemode(self.get_player_gamemode(data), sync=False)
         saved_inventory = data.get("inventory")
@@ -997,6 +1024,11 @@ class Server:
             world_meta.update({
                 "seed": int(world.seed),
                 "world_time": int(world.world_time),
+                "spawn_x": int(world.spawn_point),
+                "spawn_y": world.spawn_height,
+                "spawn_angle": world.spawn_angle,
+                "difficulty": world.difficulty,
+                "forced_chunks": sorted(world.forced_chunks),
                 "generator": type(world.generator).__name__,
                 "max_build_height": int(world.attribute.MAX_BUILD_HEIGHT),
                 "weather": world.weather.value,
@@ -1054,6 +1086,7 @@ class Server:
             "fall_distance": max(0.0, float(player.fall_distance)),
             "take_xp_delay": max(0, int(player.take_xp_delay)),
             "spawn_point": player.spawn_point,
+            "command_tags": sorted(player.command_tags),
             "health": float(player.health),
             "absorption_amount": float(player.absorption_amount),
             "attributes": player.attributes.to_persistent_data(),
@@ -1109,7 +1142,8 @@ class Server:
         if isinstance(msg, Text):
             text = msg.to_dict()
             if color is None and msg.text:
-                color = msg.text[0]["color"].value
+                first = msg.text[0].get("color", TextColor.WHITE)
+                color = parse_solid_text_color(first[0] if is_gradient_text_color(first) else first)
         else:
             text = str(msg)
         if color is None:
@@ -1369,7 +1403,7 @@ class Server:
                     player.client_loaded_regions.discard(rx)
 
         for world in self.worlds.values():
-            protected: set[int] = set()
+            protected = set(getattr(world, "forced_chunks", ()))
             if world.end_fight is not None and (world.end_fight._preparing or any(
                     p.world is world for p in self.players)):
                 protected.update(world.end_fight.required_chunks())

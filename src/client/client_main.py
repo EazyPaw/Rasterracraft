@@ -24,6 +24,7 @@ from src.client.client_settings import CLIENT_SETTINGS_PATH, ClientSettings
 from src.client.game_manager import GameManager
 from src.client.client_player import ClientPlayer
 from src.client.GUI.main_menu import MainMenu
+from src.client.GUI.title import TitleOverlay
 from src.client.GUI.pause_menu import PauseMenu
 from src.client.GUI.saves_menu import SavesMenu
 from src.client.GUI.loading_screen import LoadingScreen
@@ -118,6 +119,8 @@ class Client:
         self.chat_messages: list[dict] = []
         self.max_chat_messages = 100
         self.chat_gui = None  # ChatGUI 在步骤 6 初始化
+        self.command_suggestions = None
+        self.title_overlay = TitleOverlay()
         self.client_player: ClientPlayer | None = None
         self.server_player_uuid: str | None = None
         self.game_manager = GameManager(self)
@@ -734,6 +737,8 @@ class Client:
             self.initial_load_started = False
             self.server_player_uuid = None
             self.chat_gui = None
+            self.command_suggestions = None
+            self.title_overlay = TitleOverlay()
             self.chat_messages.clear()
             self.particle_manager = ParticleManager(self)
             self.hold_mouse_buttons = [False, False, False]

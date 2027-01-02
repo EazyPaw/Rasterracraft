@@ -11,11 +11,13 @@ import time
 
 import pygame
 
-from src.client.GUI.clipboard import get_clipboard_text
 from src.client.GUI.gui import GUI
+from src.client.GUI.text_editor import TextEditor
+from src.protocol import MAX_CHAT_LENGTH, MAX_COMMAND_LENGTH
 from src.server.text import Text
 
-MAX_INPUT_LENGTH = 128
+MAX_INPUT_LENGTH = MAX_CHAT_LENGTH
+_VISIBLE_COMPLETIONS = 8
 MESSAGE_DISPLAY_WIDTH_RATIO = 0.55
 
 
@@ -33,11 +35,22 @@ class ChatGUI(GUI):
         super().__init__(render)
         self.priority = 5
         self.is_open = False
-        self.input_text = ""
-        self.cursor_pos = 0
-        self.cursor_blink_timer = 0.0
-        self.cursor_visible = True
-        self._input_scroll = 0
+        self._input = TextEditor(max_length=MAX_COMMAND_LENGTH, render=render)
+        self._command_view = None
+        self._command_foreground = False
+        self._completion_request = None
+        self._completion_id = 0
+        self._completion_response = None
+        self._completion_rows = []
+        self._completion_spans = []
+        self._completion_index = 0
+        self._completion_offset = 0
+        self._completion_applied_end = None
+        self._completion_tab_cycles = False
+        self._completion_hidden = False
+        self._completion_on_reply = False
+        self._completion_panel = pygame.Rect(0, 0, 0, 0)
+        self._completion_content = self._completion_panel.copy()
         # 历史滚动
         self._scroll_offset = 0
         self._max_scroll = 0
@@ -50,11 +63,6 @@ class ChatGUI(GUI):
 
         self.message_fade_time = 8.0  # 8 秒后完全消失
         self.message_opaque_time = 5.0  # 前 5 秒完全不透明
-
-        self._text_input_started = False
-        self._composition_text = ""
-        self._composition_start = 0
-        self._composition_length = 0
 
     # ------------------------------------------------------------------
     # 布局
@@ -88,40 +96,42 @@ class ChatGUI(GUI):
     # 输入状态
     # ------------------------------------------------------------------
 
+    @property
+    def input_text(self):
+        return self._input.text
+
+    @input_text.setter
+    def input_text(self, text):
+        self._input.set_text(text, notify=False)
+
     def open_chat(self, prefix=""):
         if self.is_open:
             return
         self.is_open = True
+        player = getattr(self.render.client, "client_player", None)
+        get_view = getattr(self.render, "get_mouse_world_position", None)
+        self._command_view = get_view() if player is not None and callable(get_view) else None
+        self._command_foreground = bool(getattr(player, "fore_place", False))
+        self._completion_request = self._completion_response = None
+        self._reset_completion()
         self.input_text = prefix
-        self.cursor_pos = len(prefix)
-        self._input_scroll = 0
         self._scroll_offset = 0
         self._history_index = -1
         self._saved_input = ""
-        self.cursor_blink_timer = time.time()
-        self.cursor_visible = True
         self.render.client.game_manager.acquire_game_input()
-        self.render.request_text_input(True, repeat=(400, 30))
-        self._text_input_started = True
+        self._input.focus()
 
     def close_chat(self):
         if getattr(getattr(self.render.client, "client_player", None), "sleeping", False):
             self.input_text = ""
-            self.cursor_pos = 0
             return
         if not self.is_open:
             return
         self.is_open = False
         self.input_text = ""
-        self.cursor_pos = 0
-        self._input_scroll = 0
         self._scroll_offset = 0
-        self._composition_text = ""
-        self._composition_start = 0
-        self._composition_length = 0
+        self._input.blur()
         self.render.client.game_manager.release_game_input()
-        self.render.request_text_input(False)
-        self._text_input_started = False
 
     def load_command_history(self):
         """加载已保存的命令，且绝不在启动时改写历史文件。"""
@@ -148,8 +158,8 @@ class ChatGUI(GUI):
         if not text:
             self.close_chat()
             return
-        if len(text) > MAX_INPUT_LENGTH:
-            text = text[:MAX_INPUT_LENGTH]
+        limit = MAX_COMMAND_LENGTH if text.startswith("/") else MAX_INPUT_LENGTH
+        text = text[:limit]
 
         self.sent_history.append(text)
 
@@ -165,274 +175,108 @@ class ChatGUI(GUI):
         self.render.client.sent_packet({"__class__": "ChatMessage", "text": text})
         self.close_chat()
 
-    def _recalc_input_scroll(self, font):
-        lay = self._layout()
-        prompt = "> "
-        max_visible_w = lay["screen_w"] - 16
-        prompt_w = font.size(prompt)[0]
-        cursor_prefix = self.input_text[: self.cursor_pos] + self._composition_text
-        cursor_px = prompt_w + font.size(cursor_prefix)[0]
-
-        if cursor_px - self._input_scroll < prompt_w:
-            self._input_scroll = cursor_px - prompt_w
-        if cursor_px - self._input_scroll > max_visible_w - prompt_w:
-            self._input_scroll = cursor_px - (max_visible_w - prompt_w)
-
-        display_text = (
-            self.input_text[: self.cursor_pos]
-            + self._composition_text
-            + self.input_text[self.cursor_pos :]
-        )
-        end_px = prompt_w + font.size(display_text)[0]
-        if end_px - self._input_scroll < max_visible_w - 4:
-            if (
-                self._input_scroll > 0
-                and end_px - self._input_scroll < max_visible_w - 40
-            ):
-                self._input_scroll = max(0, end_px - (max_visible_w - 40))
-
-        if self._input_scroll < 0:
-            self._input_scroll = 0
-
     # ------------------------------------------------------------------
     # 事件处理
     # ------------------------------------------------------------------
 
+    def _scroll_messages(self, delta):
+        self._scroll_offset = max(0, min(self._max_scroll, self._scroll_offset + delta))
+
+    def _browse_history(self, direction):
+        if direction < 0 and self.sent_history:
+            if self._history_index == -1:
+                self._saved_input = self.input_text
+                self._history_index = len(self.sent_history) - 1
+            else:
+                self._history_index = max(0, self._history_index - 1)
+            self.input_text = self.sent_history[self._history_index]
+        elif direction > 0 and self._history_index != -1:
+            self._history_index += 1
+            if self._history_index < len(self.sent_history):
+                self.input_text = self.sent_history[self._history_index]
+            else:
+                self._history_index = -1
+                self.input_text = self._saved_input
+
+    def _handle_open_event(self, event):
+        self._update_completion()
+        rows = self._visible_completions()
+        if rows and event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+            if self._completion_content.collidepoint(event.pos):
+                row_height = self._completion_content.height // len(rows)
+                index = self._completion_offset + (event.pos[1] - self._completion_content.y) // row_height
+                if event.type == pygame.MOUSEMOTION:
+                    if index != self._completion_index:
+                        self._select_completion(index)
+                        self._completion_tab_cycles = False
+                elif event.button == 1:
+                    self._select_completion(index)
+                    self._apply_completion()
+                    return True
+        if event.type == pygame.MOUSEWHEEL:
+            mouse = getattr(event, "pos", None)
+            if mouse is None:
+                mouse = pygame.mouse.get_pos()
+            if rows and self._completion_panel.collidepoint(mouse):
+                self._scroll_completions(-event.y)
+            else:
+                self._scroll_messages(event.y)
+            return True
+        if event.type == pygame.KEYDOWN and not self._input.composing:
+            if event.key == pygame.K_ESCAPE:
+                if rows or self._completion_on_reply:
+                    self._completion_on_reply = False
+                    self._completion_hidden = True
+                    self._completion_tab_cycles = False
+                else:
+                    self.close_chat()
+                return True
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.send_message()
+                return True
+            if event.key == pygame.K_TAB and self.input_text.startswith("/"):
+                self._completion_hidden = False
+                if self._completion_rows:
+                    if self._completion_tab_cycles:
+                        step = -1 if getattr(event, "mod", 0) & pygame.KMOD_SHIFT else 1
+                        self._select_completion(self._completion_index + step)
+                    self._apply_completion()
+                else:
+                    self._completion_on_reply = (
+                        self._completion_response is None
+                        or self._completion_response.get("id") != self._completion_id
+                    )
+                return True
+            if event.key in (pygame.K_UP, pygame.K_DOWN):
+                if rows and not getattr(event, "mod", 0) & pygame.KMOD_SHIFT:
+                    delta = -1 if event.key == pygame.K_UP else 1
+                    self._select_completion(self._completion_index + delta)
+                    self._completion_tab_cycles = False
+                    return True
+                self._browse_history(-1 if event.key == pygame.K_UP else 1)
+                return True
+            if event.key in (pygame.K_PAGEUP, pygame.K_PAGEDOWN):
+                self._scroll_messages(3 if event.key == pygame.K_PAGEUP else -3)
+                return True
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            self._layout_input()
+        return self._input.handle_event(event, blur_on_outside=False)
+
     def handle_events(self, events):
         for event in events[:]:
-            if event.type == pygame.MOUSEWHEEL:
-                if self.is_open:
-                    # 滚轮滚动聊天历史
-                    self._scroll_offset += event.y  # event.y = +1 向上, -1 向下
-                    if self._scroll_offset < 0:
-                        self._scroll_offset = 0
-                    if self._scroll_offset > self._max_scroll:
-                        self._scroll_offset = self._max_scroll
-                    events.remove(event)
-
-            elif event.type == pygame.KEYDOWN:
-                if (getattr(getattr(self.render.client, "client_player", None), "sleeping", False)
-                        and event.key in (pygame.K_LSHIFT, pygame.K_RSHIFT)):
+            if event.type == pygame.KEYDOWN and event.key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
+                if getattr(getattr(self.render.client, "client_player", None), "sleeping", False):
                     self.render.client.sent_packet({"__class__": "PlayerAction", "action": "wake_up"})
                     events.remove(event)
                     continue
-                if not self.is_open:
-                    if self.render.client.game_manager.ing_mouse_lock > 0:
-                        continue
-                    if event.key in (
-                        pygame.K_t,
-                        pygame.K_SLASH,
-                        pygame.K_RETURN,
-                        pygame.K_KP_ENTER,
-                    ):
-                        prefix = "/" if event.key == pygame.K_SLASH else ""
-                        self.open_chat(prefix)
-                        events.remove(event)
-                else:
-                    if event.key == pygame.K_ESCAPE:
-                        self.close_chat()
-                        events.remove(event)
-                    elif event.key == pygame.K_UP:
-                        # 历史补全：向上翻
-                        if self.sent_history:
-                            if self._history_index == -1:
-                                self._saved_input = self.input_text
-                                self._history_index = len(self.sent_history) - 1
-                            elif self._history_index > 0:
-                                self._history_index -= 1
-                            self.input_text = self.sent_history[self._history_index]
-                            self.cursor_pos = len(self.input_text)
-                        events.remove(event)
-                    elif event.key == pygame.K_DOWN:
-                        # 历史补全：向下翻
-                        if self._history_index != -1:
-                            if self._history_index < len(self.sent_history) - 1:
-                                self._history_index += 1
-                                self.input_text = self.sent_history[self._history_index]
-                            else:
-                                self._history_index = -1
-                                self.input_text = self._saved_input
-                            self.cursor_pos = len(self.input_text)
-                        events.remove(event)
-                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                        self.send_message()
-                        events.remove(event)
-                    elif event.key == pygame.K_BACKSPACE:
-                        if self.cursor_pos > 0:
-                            self.input_text = (
-                                self.input_text[: self.cursor_pos - 1]
-                                + self.input_text[self.cursor_pos :]
-                            )
-                            self.cursor_pos -= 1
-                        events.remove(event)
-                    elif event.key == pygame.K_DELETE:
-                        if self.cursor_pos < len(self.input_text):
-                            self.input_text = (
-                                self.input_text[: self.cursor_pos]
-                                + self.input_text[self.cursor_pos + 1 :]
-                            )
-                        events.remove(event)
-                    elif event.key == pygame.K_LEFT:
-                        if self.cursor_pos > 0:
-                            self.cursor_pos -= 1
-                        events.remove(event)
-                    elif event.key == pygame.K_RIGHT:
-                        if self.cursor_pos < len(self.input_text):
-                            self.cursor_pos += 1
-                        events.remove(event)
-                    elif event.key == pygame.K_HOME:
-                        self.cursor_pos = 0
-                        events.remove(event)
-                    elif event.key == pygame.K_END:
-                        self.cursor_pos = len(self.input_text)
-                        events.remove(event)
-                    elif event.key == pygame.K_PAGEUP:
-                        self._scroll_offset += 3
-                        if self._scroll_offset > self._max_scroll:
-                            self._scroll_offset = self._max_scroll
-                        events.remove(event)
-                    elif event.key == pygame.K_PAGEDOWN:
-                        self._scroll_offset -= 3
-                        if self._scroll_offset < 0:
-                            self._scroll_offset = 0
-                        events.remove(event)
-                    elif event.key == pygame.K_a and (
-                        pygame.key.get_mods() & pygame.KMOD_CTRL
-                    ):
-                        # Ctrl+A: 移动光标到开头
-                        self.cursor_pos = 0
-                        events.remove(event)
-                    elif event.key == pygame.K_c and (
-                        pygame.key.get_mods() & pygame.KMOD_CTRL
-                    ):
-                        # Ctrl+C: 复制全部输入文字到剪贴板
-                        self._copy_to_clipboard()
-                        events.remove(event)
-                    elif event.key == pygame.K_v and (
-                        pygame.key.get_mods() & pygame.KMOD_CTRL
-                    ):
-                        # Ctrl+V: 粘贴
-                        self._paste_from_clipboard()
-                        events.remove(event)
-                    else:
-                        events.remove(event)
-
-            elif event.type == pygame.TEXTINPUT and self.is_open:
-                self._composition_text = ""
-                self._composition_start = 0
-                self._composition_length = 0
-                remaining = MAX_INPUT_LENGTH - len(self.input_text)
-                if remaining <= 0:
+            if self.is_open:
+                if self._handle_open_event(event):
                     events.remove(event)
-                    continue
-                char = event.text[:remaining]
-                self.input_text = (
-                    self.input_text[: self.cursor_pos]
-                    + char
-                    + self.input_text[self.cursor_pos :]
-                )
-                self.cursor_pos += len(char)
+            elif event.type == pygame.KEYDOWN and event.key in (
+                pygame.K_t, pygame.K_SLASH, pygame.K_RETURN, pygame.K_KP_ENTER,
+            ) and self.render.client.game_manager.ing_mouse_lock == 0:
+                self.open_chat("/" if event.key == pygame.K_SLASH else "")
                 events.remove(event)
-
-            elif event.type == pygame.TEXTEDITING and self.is_open:
-                self._composition_text = self._sanitize_input(event.text)
-                self._composition_start = getattr(event, "start", 0)
-                self._composition_length = getattr(event, "length", 0)
-                events.remove(event)
-
-    @staticmethod
-    def _get_clipboard_text() -> str | None:
-        """从系统剪贴板获取文本，多级回退方案。"""
-        return get_clipboard_text()
-
-    @staticmethod
-    def _set_clipboard_text(text: str):
-        """将文本写入系统剪贴板，多级回退方案。"""
-        # 方案 1: pygame.scrap
-        try:
-            if not pygame.scrap.get_init():
-                pygame.scrap.init()
-            pygame.scrap.put(pygame.SCRAP_TEXT, text.encode("utf-8"))
-            return
-        except Exception:
-            pass
-
-        # 方案 2: Windows 剪贴板 API
-        try:
-            import ctypes
-
-            CF_UNICODETEXT = 13
-            GMEM_MOVEABLE = 0x0002
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            wide_text = text + "\x00"
-            buf_size = len(wide_text) * 2
-            h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, buf_size)
-            if h_mem:
-                p_str = kernel32.GlobalLock(h_mem)
-                if p_str:
-                    ctypes.cdll.msvcrt.wcscpy(ctypes.c_wchar_p(p_str), wide_text)
-                    kernel32.GlobalUnlock(h_mem)
-                if user32.OpenClipboard(0):
-                    user32.EmptyClipboard()
-                    user32.SetClipboardData(CF_UNICODETEXT, h_mem)
-                    user32.CloseClipboard()
-                    return
-                kernel32.GlobalFree(h_mem)
-        except Exception:
-            pass
-
-        # 方案 3: tkinter
-        try:
-            import tkinter as tk
-
-            root = tk.Tk()
-            root.withdraw()
-            root.clipboard_clear()
-            root.clipboard_append(text)
-            root.update()
-            root.destroy()
-        except Exception:
-            pass
-
-    @staticmethod
-    def _sanitize_input(text: str) -> str:
-        """清理输入文本中的非法字符（null 字符、控制字符等）。
-
-        pygame.font.render() 遇到 \\x00 会直接崩溃，
-        剪贴板粘贴或 IME 输入可能带入此类字符，必须过滤。
-        """
-        # 保留可打印字符（0x20-0x7E）、常见多字节字符（中文等 >0x7F），
-        # 去除 null（\\x00）和其他控制字符（0x01-0x1F，保留 \\n \\r \\t）
-        return "".join(
-            ch
-            for ch in text
-            if ch == "\n" or ch == "\r" or ch == "\t" or ord(ch) >= 0x20
-        )
-
-    def _paste_from_clipboard(self):
-        """将剪贴板文本粘贴到输入框中。"""
-        clip = self._get_clipboard_text()
-        if not clip:
-            return
-        # 去除换行和控制字符，仅保留单行纯文本
-        pasted = self._sanitize_input(clip)
-        pasted = pasted.replace("\r", "").replace("\n", "")
-        remaining = MAX_INPUT_LENGTH - len(self.input_text)
-        if remaining <= 0:
-            return
-        pasted = pasted[:remaining]
-        self.input_text = (
-            self.input_text[: self.cursor_pos]
-            + pasted
-            + self.input_text[self.cursor_pos :]
-        )
-        self.cursor_pos += len(pasted)
-
-    def _copy_to_clipboard(self):
-        """将当前输入文本复制到剪贴板。"""
-        if self.input_text:
-            self._set_clipboard_text(self.input_text)
 
     # ------------------------------------------------------------------
     # 渲染入口
@@ -441,6 +285,7 @@ class ChatGUI(GUI):
     def draw(self):
         self._draw_messages()
         if self.is_open:
+            self._update_completion()
             self._draw_input_bar()
 
     # ------------------------------------------------------------------
@@ -618,83 +463,167 @@ class ChatGUI(GUI):
     # 输入栏
     # ------------------------------------------------------------------
 
-    def _draw_input_bar(self):
+    def _reset_completion(self):
+        self._completion_rows = self._completion_spans = []
+        self._completion_index = self._completion_offset = 0
+        self._completion_applied_end = None
+        self._completion_tab_cycles = False
+        self._completion_hidden = self._completion_on_reply = False
+        self._completion_panel.size = self._completion_content.size = (0, 0)
+
+    def _update_completion(self, *, keep_rows=False):
+        client = self.render.client
+        current = self.input_text, self._input.cursor_pos
+        if current != self._completion_request:
+            self._completion_request = current
+            if keep_rows:
+                # Refresh argument colors for the inserted value while keeping
+                # the choices for the original token until the user edits it.
+                self._completion_spans = []
+            else:
+                self._reset_completion()
+            self._completion_id = (self._completion_id + 1) % (2**31)
+            if current[0].startswith("/") and current[1] > 0:
+                client.sent_packet({
+                    "__class__": "CommandSuggestionsRequest",
+                    "id": self._completion_id, "text": current[0], "cursor": current[1],
+                    "view": self._command_view, "fore_place": self._command_foreground,
+                })
+        packet = getattr(client, "command_suggestions", None)
+        if not isinstance(packet, dict) or packet is self._completion_response or packet.get("id") != self._completion_id:
+            return
+        self._completion_response = packet
+        rows, spans = packet.get("suggestions"), packet.get("spans")
+        if not isinstance(rows, list) or not isinstance(spans, list):
+            return
+        self._completion_spans = spans[:MAX_COMMAND_LENGTH]
+        if self._completion_applied_end is not None:
+            return
+        length = len(current[0])
+        choices = [
+            (start, end, value)
+            for row in rows[:40] if isinstance(row, (tuple, list)) and len(row) == 3
+            for start, end, value in (row,)
+            if type(start) is int and type(end) is int and 1 <= start <= current[1] <= end <= length
+            and isinstance(value, str) and length - (end - start) + len(value) <= MAX_COMMAND_LENGTH
+        ]
+        if choices:
+            # The server supplies alternatives for the same token range.
+            self._completion_rows = [row for row in choices if row[:2] == choices[0][:2]]
+        if self._completion_on_reply:
+            self._completion_on_reply = False
+            if self._completion_rows and not self._input.composing:
+                self._apply_completion()
+
+    def _visible_completions(self):
+        if self._completion_hidden or self._input.composing:
+            return []
+        start = self._completion_offset
+        return self._completion_rows[start:start + _VISIBLE_COMPLETIONS]
+
+    def _scroll_completions(self, delta):
+        maximum = max(0, len(self._completion_rows) - _VISIBLE_COMPLETIONS)
+        self._completion_offset = max(0, min(maximum, self._completion_offset + delta))
+
+    def _select_completion(self, index):
+        self._completion_index = index % len(self._completion_rows)
+        offset = self._completion_offset
+        index = self._completion_index
+        if index < offset:
+            self._scroll_completions(index - offset)
+        elif index >= offset + _VISIBLE_COMPLETIONS:
+            self._scroll_completions(index - offset - _VISIBLE_COMPLETIONS + 1)
+
+    def _apply_completion(self):
+        start, end, value = self._completion_rows[self._completion_index]
+        if self._completion_applied_end is not None:
+            end = self._completion_applied_end
+        if self._input.replace_range(start, end, value):
+            self._completion_applied_end = self._input.cursor_pos
+            self._completion_tab_cycles = True
+            self._update_completion(keep_rows=True)
+
+    def _styled_input(self):
+        if not self._completion_spans:
+            return None
+        text = self.input_text
+        output = Text([])
+        offset = 0
+        for span in self._completion_spans:
+            if not isinstance(span, (tuple, list)) or len(span) != 3:
+                continue
+            start, end, color = span
+            if (type(start) is not int or type(end) is not int or not offset <= start < end <= len(text)
+                    or not isinstance(color, (list, tuple)) or len(color) != 3
+                    or any(type(value) is not int or not 0 <= value <= 255 for value in color)):
+                continue
+            if start > offset:
+                output.append(Text(text[offset:start]))
+            output.append(Text(text[start:end], tuple(color)))
+            offset = end
+        if offset < len(text):
+            output.append(Text(text[offset:]))
+        return output
+
+    def _draw_completion(self, bar):
+        rows = self._visible_completions()
+        if not rows:
+            self._completion_panel.size = self._completion_content.size = (0, 0)
+            return
+        size = self._layout()["input_font_size"]
+        font = self.render.get_font(size)
+        padding = max(5, size // 3)
+        text_inset = max(8, size // 2)
+        row_height = font.get_height() + 2 * padding
+        total = len(self._completion_rows)
+        gutter = padding * 2 if total > _VISIBLE_COMPLETIONS else 0
+        longest = max(font.size(value)[0] for _, _, value in self._completion_rows)
+        width = min(bar.width - 8, longest + 2 * (text_inset + padding) + gutter)
+        anchor = self._input.text_x(self._completion_rows[0][0])
+        x = max(bar.x + 4, min(bar.right - width - 4, anchor - padding - text_inset))
+        height = len(rows) * row_height
+        self._completion_panel = panel = pygame.Rect(x, bar.y - height - 2 * padding - 5, width, height + 2 * padding)
+        self._completion_content = content = panel.inflate(-2 * padding, -2 * padding)
+        content.width -= gutter
+        background = pygame.Surface(panel.size, pygame.SRCALPHA)
+        background.fill((20, 22, 28, 170))
+        pygame.draw.rect(background, (86, 92, 108, 210), background.get_rect(), 1)
+        selected_row = self._completion_index - self._completion_offset
+        if 0 <= selected_row < len(rows):
+            highlight = (padding, padding + selected_row * row_height, content.width, row_height)
+            pygame.draw.rect(background, (52, 58, 74, 195), highlight)
+        self.render.blit(background, panel.topleft)
+        for index, (_, _, value) in enumerate(rows, self._completion_offset):
+            rect = pygame.Rect(content.x, content.y + (index - self._completion_offset) * row_height,
+                               content.width, row_height)
+            selected = index == self._completion_index
+            text = Text(value, (255, 223, 127) if selected else (225, 229, 238))
+            clip = rect.inflate(-2 * text_inset, 0)
+            self.render.render_text(text, (clip.x, rect.y + padding), font_size=size, clip_rect=clip)
+
+        if gutter:
+            track = pygame.Rect(content.right + padding, content.y, max(2, padding // 2), content.height)
+            thumb_height = max(8, track.height * len(rows) // total)
+            travel = track.height - thumb_height
+            thumb_y = track.y + travel * self._completion_offset // (total - len(rows))
+            self.render.draw_rect((49, 53, 63, 255), track)
+            self.render.draw_rect((126, 136, 156, 255), (track.x, thumb_y, track.width, thumb_height))
+
+    def _layout_input(self):
         lay = self._layout()
         bar_h = lay["input_bar_height"]
-        y = lay["screen_h"] - bar_h - 10
-        sw = lay["screen_w"]
+        bar = pygame.Rect(0, lay["screen_h"] - bar_h - 10, lay["screen_w"], bar_h)
+        content = pygame.Rect(4, bar.y, max(1, bar.width - 8), bar.height)
+        self._input.set_layout(bar, content, lay["input_font_size"])
+        return bar
 
-        bg = pygame.Surface((sw, bar_h), pygame.SRCALPHA)
+    def _draw_input_bar(self):
+        bar = self._layout_input()
+        bg = pygame.Surface(bar.size, pygame.SRCALPHA)
         bg.fill((0, 0, 0, 180))
-        self.render.blit(bg, (0, y))
-
-        font = self.render.get_font(lay["input_font_size"])
-        prompt = ""  # 可自定义输入前文字
-        # 渲染前清理非法字符（null 等会导致 font.render 崩溃）
-        display_text = self._sanitize_input(
-            self.input_text[: self.cursor_pos]
-            + self._composition_text
-            + self.input_text[self.cursor_pos :]
-        )
-
-        self._recalc_input_scroll(font)
-
-        now = time.time()
-        if now - self.cursor_blink_timer >= 0.53:
-            self.cursor_blink_timer = now
-            self.cursor_visible = not self.cursor_visible
-
-        text_surf = font.render(display_text, True, (255, 255, 255))
-        max_visible_w = sw - 8
-        if text_surf.get_width() > max_visible_w:
-            clip_rect = pygame.Rect(
-                self._input_scroll, 0, max_visible_w, text_surf.get_height()
-            )
-            if clip_rect.right > text_surf.get_width():
-                clip_rect.right = text_surf.get_width()
-            try:
-                clipped = text_surf.subsurface(clip_rect)
-            except ValueError:
-                clipped = text_surf
-            self.render.blit(clipped, (4, y + (bar_h - text_surf.get_height()) // 2))
-        else:
-            self.render.blit(text_surf, (4, y + (bar_h - text_surf.get_height()) // 2))
-
-        prompt_w = font.size(prompt)[0]
-        composition_x = (
-            4
-            + prompt_w
-            + font.size(self.input_text[: self.cursor_pos])[0]
-            - self._input_scroll
-        )
-        cursor_x = composition_x + font.size(self._composition_text)[0]
-
-        if self._composition_text:
-            underline_y = y + (bar_h + font.get_height()) // 2
-            underline_start = max(4, composition_x)
-            underline_end = min(max_visible_w, cursor_x)
-            if underline_end > underline_start:
-                pygame.draw.line(
-                    self.render.screen,
-                    (255, 255, 255),
-                    (underline_start, underline_y),
-                    (underline_end, underline_y),
-                    1,
-                )
-
-        if self.cursor_visible:
-            if 0 <= cursor_x <= max_visible_w - 2:
-                cursor_rect = pygame.Rect(cursor_x, y + 5, 2, lay["input_font_size"])
-                pygame.draw.rect(self.render.screen, (255, 255, 255), cursor_rect)
-
-        # 把系统候选窗定位到聊天输入光标附近；请求会在下一帧由窗口
-        # 主线程应用，不从游戏线程直接触碰 SDL。
-        ime_x = max(0, min(sw - 1, int(cursor_x)))
-        self.render.request_text_input(
-            True,
-            pygame.Rect(ime_x, y, 1, bar_h),
-            repeat=(400, 30),
-        )
+        self.render.blit(bg, bar.topleft)
+        self._input.draw_line(self.render, (255, 255, 255), styled_text=self._styled_input())
+        self._draw_completion(bar)
 
     # ------------------------------------------------------------------
     # 生命周期

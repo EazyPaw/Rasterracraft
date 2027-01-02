@@ -668,13 +668,20 @@ def _build_particle_id_cache() -> dict[str, type[Particle]]:
     return cache
 
 
-def get_particle_by_id(particle_id: str) -> type[Particle]:
-    """根据粒子 ID 获取粒子子类。"""
+def get_registered_particle_ids() -> tuple[str, ...]:
+    return tuple(_particle_types())
+
+
+def _particle_types():
     global _PARTICLE_REGISTRY
     if _PARTICLE_REGISTRY is None:
         _PARTICLE_REGISTRY = _build_particle_id_cache()
+    return _PARTICLE_REGISTRY
 
-    particle_cls = _PARTICLE_REGISTRY.get(particle_id)
+
+def get_particle_by_id(particle_id: str) -> type[Particle]:
+    """根据粒子 ID 获取粒子子类。"""
+    particle_cls = _particle_types().get(particle_id)
     if particle_cls is not None:
         return particle_cls
     raise ValueError(f"Unknown particle ID: {particle_id}")

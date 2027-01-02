@@ -70,6 +70,7 @@ class Player(Entity):
         self.world: World = world
         self.entity_id = "player"
         self._movement_inputs = deque()
+        self._command_inputs: deque[str] = deque()
         self.loading_regions = []
 
         self.client_loaded_regions: set[int] = set()
@@ -2579,6 +2580,11 @@ class Player(Entity):
         self.in_fluid = self.in_water = self.in_lava = False
         self._active_fluid_block = None
         self.world.server.send_client_socket(self, self, "Teleport")
+
+    def send_look(self) -> None:
+        self.world.server.send_client_socket(
+            self, {"__class__": "PlayerLook", "facing": self.facing, "look_angle": self.look_angle}, "Forward"
+        )
 
     def confirm_teleport(self, teleport_id) -> bool:
         try:

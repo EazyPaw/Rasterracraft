@@ -59,6 +59,7 @@ class ResourcesManager:
         self._master_volume = 1.0
         self._music_gain = None
         self._active_sound_channels = {}
+        self._streamed_sound = None
         self._sound_sequence = 0
         self._ensure_sound_channels()
         self.stained_cache: OrderedDict[tuple, pygame.Surface] = OrderedDict()
@@ -610,6 +611,22 @@ class ResourcesManager:
             self._pitched_sound_bytes += cost
         return result
 
+    def stop_sound(self, sound_id=None, category=None):
+        """Stop mixer channels matching a sound event, a category, or both."""
+        if pygame.mixer.get_init() is None:
+            return
+        with self._audio_lock:
+            for index, metadata in tuple(self._active_sound_channels.items()):
+                if ((sound_id is None or sound_id == metadata.get("sound_id"))
+                        and (category is None or category == metadata.get("category"))):
+                    pygame.mixer.Channel(index).stop()
+                    self._active_sound_channels.pop(index, None)
+            if self._streamed_sound is not None:
+                streamed_id, streamed_category = self._streamed_sound
+                if (sound_id is None or sound_id == streamed_id) and (category is None or category == streamed_category):
+                    pygame.mixer.music.stop()
+                    self._streamed_sound = None
+
     def play_sound(
         self,
         sound_id: str,
@@ -621,6 +638,7 @@ class ResourcesManager:
         priority: int | None = None,
         pitch: float = 1.0,
         pitch_sweep: tuple[float, float, float, float] | None = None,
+        category: str | None = None,
     ):
         """
         播放音效。
@@ -638,6 +656,8 @@ class ResourcesManager:
             return None
 
         sound_data = self.sounds[sound_id]
+        category = category or sound_data.get("category", "master")
+        category = {"records": "record", "blocks": "block", "players": "player", "voices": "voice"}.get(category, category)
         sound_list = sound_data["sounds"]
         if not sound_list:
             print(f"No sound files defined for ID '{sound_id}'")
@@ -681,6 +701,7 @@ class ResourcesManager:
                     self._music_gain = max(0.0, min(1.0, base_volume))
                     pygame.mixer.music.set_volume(self._music_gain * self._master_volume)
                     pygame.mixer.music.play(loops=loops, fade_ms=fade_ms)
+                    self._streamed_sound = sound_id, category
                 return None
             else:
                 with self._audio_lock:
@@ -711,7 +732,7 @@ class ResourcesManager:
                         int(priority)
                         if priority is not None
                         else SOUND_CATEGORY_PRIORITIES.get(
-                            sound_data.get("category", "master"), 1
+                            category, 1
                         )
                     )
                     audibility = max(left, right)
@@ -731,6 +752,8 @@ class ResourcesManager:
                         "gains": (left, right),
                         "sound": sound_obj,
                         "sequence": self._sound_sequence,
+                        "sound_id": sound_id,
+                        "category": category,
                     }
                     return channel
         except pygame.error as e:

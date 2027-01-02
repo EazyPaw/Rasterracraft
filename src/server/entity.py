@@ -125,6 +125,7 @@ class Entity:
         self.attack_animation_duration = 8
         self.target_uuid: str | None = None
         self.look_angle = 0.0
+        self.command_tags: set[str] = set()
         self.no_ai = False
         self.silent = False
         self.persistence_required = False
@@ -675,6 +676,7 @@ class Entity:
             "no_ai": bool(self.no_ai),
             "silent": bool(self.silent),
             "persistence_required": bool(self.persistence_required),
+            "command_tags": sorted(self.command_tags),
             "portal_cooldown": max(0, int(getattr(self, "portal_cooldown", 0))),
             **({"name": str(self.name)} if hasattr(self, "name") else {}),
             "data": self.get_persistent_data(),
@@ -718,6 +720,7 @@ class Entity:
         self.persistence_required = bool(
             data.get("persistence_required", self.persistence_required)
         )
+        self.command_tags = {str(tag) for tag in data.get("command_tags", ())}
         if isinstance(data.get("name"), str):
             self.name = data["name"][:64]
         motion = data.get("motion", {})
@@ -750,6 +753,8 @@ class Entity:
             "PersistenceRequired": "persistence_required",
             "CustomName": "name",
         }
+        if isinstance(nbt.get("Tags"), list):
+            self.command_tags = {str(tag)[:128] for tag in nbt["Tags"][:1024]}
         for raw_key, value in nbt.items():
             key = aliases.get(str(raw_key), str(raw_key))
             if key in {"attributes", "Attributes"}:

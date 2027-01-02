@@ -885,6 +885,8 @@ class ClientWorld:
         *,
         volume: float = 1.0,
         pitch: float = 1.0,
+        category: str | None = None,
+        radius: float | None = None,
     ):
         """
         在指定坐标播放音效，根据玩家位置自动调整立体声左右平衡及距离衰减。
@@ -892,6 +894,8 @@ class ClientWorld:
         # 解析坐标
         x, y, z = decide_x_or_loc(x_loc, y, z)
         sound_options = {"pitch": pitch} if pitch != 1.0 else {}
+        if category is not None:
+            sound_options["category"] = category
 
         # 客户端实际使用 client_player；兼容旧的 client.player 引用。
         player = getattr(self.client, "client_player", None) or getattr(
@@ -907,7 +911,7 @@ class ClientWorld:
         dx = x - px
         dy = y - py
         dz = z - pz
-        if sound_id == "ambient.weather.thunder" or sound_id.startswith("mob.enderdragon."):
+        if radius is None and (sound_id == "ambient.weather.thunder" or sound_id.startswith("mob.enderdragon.")):
             # Vanilla thunder has a very large sound radius. Its volume is
             # a range multiplier, not mixer gain; retain stereo direction.
             distance = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -917,9 +921,8 @@ class ClientWorld:
             self.client.resources_manager.play_sound(
                 sound_id, volume=attenuation, stereo_balance=(left_gain, right_gain), **sound_options)
             return
-        attenuation, left_gain, right_gain = self.calculate_spatial_audio(
-            dx, dy, dz
-        )
+        scale = self.SOUND_MAX_DISTANCE / radius if radius and radius > 0 else 1
+        attenuation, left_gain, right_gain = self.calculate_spatial_audio(dx * scale, dy * scale, dz * scale)
         if attenuation <= 0.0:
             return
 

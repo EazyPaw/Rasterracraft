@@ -8,6 +8,8 @@ from typing import Any, Generic, TypeVar
 
 
 PACKET_TYPE_KEY = "__class__"
+MAX_CHAT_LENGTH = 128
+MAX_COMMAND_LENGTH = 2048
 
 
 class Direction(Enum):
@@ -237,6 +239,9 @@ packet_spec("AttackEntity", SERVERBOUND, fields=("uuid", "direction"), required=
 packet_spec("InteractEntity", SERVERBOUND, fields=("uuid",), required=("uuid",))
 packet_spec("SelfDamage", SERVERBOUND)
 packet_spec("ChatMessage", SERVERBOUND, CLIENTBOUND, fields=("text", "color"), required=("text",))
+packet_spec("CommandSuggestionsRequest", SERVERBOUND, fields=("id", "text", "cursor", "view", "fore_place"), required=("id", "text", "cursor"))
+packet_spec("CommandSuggestions", CLIENTBOUND, fields=("id", "suggestions", "spans"), required=("id", "suggestions", "spans"))
+packet_spec("Title", CLIENTBOUND, fields=("action", "text", "times"), required=("action",))
 packet_spec("DeathMessage", CLIENTBOUND, fields=("message",), required=("message",))
 packet_spec("ClientShutdown", SERVERBOUND)
 packet_spec("InventoryClick", SERVERBOUND, fields=("slot", "button"), required=("slot", "button"))
@@ -278,7 +283,8 @@ packet_spec("DebugStickAction", SERVERBOUND, fields=("action", "x", "y", "z", "s
 
 packet_spec("Disconnect", CLIENTBOUND, fields=("reason", "reason_is_translation_key"), required=("reason",))
 packet_spec("Chunk", CLIENTBOUND, fields=("x", "format", "payload", "region_array", "biome_array", "light_array", "sky_light_array", "block_light_array"), required=("x",))
-packet_spec("Teleport", CLIENTBOUND, fields=("x", "y", "uuid", "name", "health", "absorption_amount", "hurt_time", "last_hurt_damage", "fire_ticks", "has_visual_fire", "food_level", "saturation", "experience", "experience_level", "experience_total", "score", "sleeping", "sleeping_bed", "selected_slot", "teleport_id", "inventory", "cursor", "equipment", "attributes", "active_effects"), required=("x", "y"))
+packet_spec("PlayerLook", CLIENTBOUND, fields=("facing", "look_angle"), required=("facing", "look_angle"))
+packet_spec("Teleport", CLIENTBOUND, fields=("x", "y", "z", "uuid", "name", "health", "absorption_amount", "hurt_time", "last_hurt_damage", "fire_ticks", "has_visual_fire", "food_level", "saturation", "experience", "experience_level", "experience_total", "score", "sleeping", "sleeping_bed", "selected_slot", "teleport_id", "inventory", "cursor", "equipment", "attributes", "active_effects"), required=("x", "y"))
 packet_spec("BlockBreakProgress", CLIENTBOUND, fields=("x", "y", "z", "miner_uuid", "progress", "active"), required=("x", "y", "z"))
 packet_spec("BlockBreakCorrection", CLIENTBOUND, fields=("x", "y", "z", "block_data"), required=("x", "y", "z", "block_data"))
 packet_spec("BlockPredictionAck", CLIENTBOUND, fields=("prediction_id",), required=("prediction_id",))
@@ -292,7 +298,8 @@ packet_spec("WorldLoadStart", CLIENTBOUND, fields=("regions", "world_id", "envir
 packet_spec("WorldLoadComplete", CLIENTBOUND, fields=("regions",), required=("regions",))
 packet_spec("WeatherUpdate", CLIENTBOUND, fields=("weather", "remaining_ticks"), required=("weather",))
 packet_spec("Particle", CLIENTBOUND, fields=("particle_id", "x", "y", "z", "count", "motion", "data"), required=("particle_id",))
-packet_spec("SoundEffect", CLIENTBOUND, fields=("sound_id", "x", "y", "z", "volume", "pitch", "global", "elder_appearance"), required=("sound_id",))
+packet_spec("StopSound", CLIENTBOUND, fields=("sound_id", "category"))
+packet_spec("SoundEffect", CLIENTBOUND, fields=("category", "radius", "sound_id", "x", "y", "z", "volume", "pitch", "global", "elder_appearance"), required=("sound_id",))
 packet_spec(
     "InventoryUpdate",
     CLIENTBOUND,

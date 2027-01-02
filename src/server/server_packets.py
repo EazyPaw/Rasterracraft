@@ -54,6 +54,7 @@ def _encode_packet_object(obj, obj_type, args) -> Packet | dict:
             "__class__": "Teleport",
             "x": obj.x,
             "y": obj.y,
+            "z": getattr(obj, "z", 0),
             "uuid": str(obj.uuid),
             "name": obj.name,
             "health": obj.health,
@@ -387,6 +388,12 @@ def decode_packet(packet: dict, player: Player) -> None:
         if getattr(player, "_disconnecting", False) and decoded.name != "DisconnectAck":
             return
         if decoded.name == "DebugStickAction" and not debug_stick.can_inspect(player):
+            return
+        chat_text = decoded.get("text") if decoded.name == "ChatMessage" else None
+        command = isinstance(chat_text, str) and chat_text.startswith("/")
+        if command:
+            if len(player._command_inputs) < 16:
+                player._command_inputs.append(chat_text)
             return
         if decoded.name in _ORDERED_INPUTS or decoded.name.startswith(_INVENTORY_PREFIXES):
             # Movement, terrain edits and changes to the held item share wire order.
@@ -724,36 +731,53 @@ def _handle_self_damage(packet: dict, player: Player) -> None:
     return
 
 
+def process_player_commands(player: Player) -> None:
+    """Execute queued commands after input while retaining chat across teleports."""
+    for _ in range(len(player._command_inputs)):
+        if getattr(player, "_disconnecting", False):
+            player._command_inputs.clear()
+            break
+        _handle_chat_message({"text": player._command_inputs.popleft()}, player)
+
+
 @SERVER_PACKET_DISPATCHER.handler("ChatMessage")
 def _handle_chat_message(packet: dict, player: Player) -> None:
-    # 客户端发送的聊天消息
-    text = packet.get("text", "")
-    # 截断过长消息（服务端防御）
-    if len(text) > 128:
-        text = text[:128]
-    # 以 "/" 开头的内容交由命令系统处理
-    if text.startswith("/"):
-        cmd_text = text[1:]
-        args = cmd_text.split()
-        if args:
-            server = player.world.server
-            try:
-                result = server.command_executor.execute_command(player, args)
-                # 检查是否为错误回显（§c 开头）
-                if isinstance(result, str) and result.startswith("§c"):
-                    color = (255, 85, 85)  # 红色
-                else:
-                    color = (255, 255, 255)  # 白色
-            except Exception:
-                result = f"§c命令执行错误: {cmd_text}"
-                color = (255, 85, 85)
-            # 回显仅发送给执行者
-            if result is not None:
-                server.send_chat_to_player(player, result, color)
+    from src.protocol import MAX_CHAT_LENGTH, MAX_COMMAND_LENGTH
+
+    text = packet.get("text")
+    if not isinstance(text, str) or not text:
         return
-    # 普通聊天：广播给所有玩家
-    formatted = f"<{player.name}> {text}"
-    player.world.server.broadcast_chat(formatted, (255, 255, 255))
+    server = player.world.server
+    if text.startswith("/"):
+        from src.server.text import Text, TextColor
+
+        if len(text) > MAX_COMMAND_LENGTH:
+            result = Text("Command is too long.", TextColor.RED)
+        else:
+            result = server.command_executor.execute_command(player, text)
+        if result is not None:
+            server.send_chat_to_player(player, result)
+        return
+    server.broadcast_chat(f"<{player.name}> {text[:MAX_CHAT_LENGTH]}", (255, 255, 255))
+
+
+@SERVER_PACKET_DISPATCHER.handler("CommandSuggestionsRequest")
+def _handle_command_suggestions_request(packet: dict, player: Player) -> None:
+    from src.protocol import MAX_COMMAND_LENGTH
+
+    request_id, text, cursor = (packet.get(key) for key in ("id", "text", "cursor"))
+    if (type(request_id) is not int or not 0 <= request_id < 2**31
+            or not isinstance(text, str) or not text.startswith("/") or len(text) > MAX_COMMAND_LENGTH
+            or type(cursor) is not int or not 1 <= cursor <= len(text)):
+        return
+    view = packet.get("view")
+    if not isinstance(view, (tuple, list)) or len(view) != 2:
+        view = None
+    server = player.world.server
+    suggestions, spans = server.command_executor.suggest(player, text, cursor, view, packet.get("fore_place"))
+    server.send_client_socket(player, {
+        "__class__": "CommandSuggestions", "id": request_id, "suggestions": suggestions, "spans": spans,
+    }, "Forward")
 
 
 @SERVER_PACKET_DISPATCHER.handler("ClientShutdown")
@@ -1078,8 +1102,19 @@ def _respawn_player(player: Player) -> None:
     player.clear_breaking()
     player.clear_eating()
     player.clear_blocking()
+    spawn = player.spawn_point
+    angle = getattr(world, "spawn_angle", None)
+    if (isinstance(spawn, dict) and spawn.get("forced") is True
+            and (spawn.get("world"), spawn.get("x"), spawn.get("y"), spawn.get("z")) == (world.id_name, math.floor(x), y, z)):
+        angle = spawn.get("angle")
+    has_angle = type(angle) in (int, float) and math.isfinite(angle)
+    if has_angle:
+        player.facing = int(math.sin(math.radians(angle)) <= 0)
+        player.look_angle = 0.0
     player.z = z
     player.teleport_to(x, y, world)
+    if has_angle:
+        player.send_look()
 
 
 def _resolve_respawn_position(player: Player):
@@ -1093,7 +1128,9 @@ def _resolve_respawn_position(player: Player):
             bed_z = int(saved_spawn["z"])
         except (KeyError, TypeError, ValueError, OverflowError):
             world = None
-        if world is not None and world.attribute.ENVIRONMENT == 0 and 0 <= bed_y < world.attribute.MAX_BUILD_HEIGHT:
+        if world is not None and (world.attribute.ENVIRONMENT == 0 or saved_spawn.get("forced") is True) and 0 <= bed_y < world.attribute.MAX_BUILD_HEIGHT:
+            if saved_spawn.get("forced") is True and bed_z in (0, 1):
+                return world, bed_x + 0.5, bed_y, bed_z
             if not world.is_chunk_loaded(bed_x // 16):
                 world.generate_chunk(bed_x // 16)
             bed = world.get_block(bed_x, bed_y, bed_z)

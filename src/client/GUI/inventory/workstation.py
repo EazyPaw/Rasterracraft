@@ -3,6 +3,7 @@ import pygame
 
 from src.client.GUI.inventory.furnace import Furnace
 from src.client.GUI.inventory.item_tooltip import ItemTooltip
+from src.client.GUI.text_editor import TextEditor
 from src.client.workstation_art import render_book
 from src.server.enchanting import JavaRandom
 from src.server.enchantments import get_enchantment
@@ -19,8 +20,9 @@ class Workstation(Furnace):
         self.offers = []
         self.cost = 0
         self.bookshelves = 0
-        self.item_name = ""
-        self._name_focus = False
+        self._name_editor = TextEditor(
+            max_length=30, on_change=self._send_name, on_submit=self._finish_name_edit, render=render,
+        )
         self._editing_name = False
         self.glyph_seed = 0
         self._book_open = 0.0
@@ -77,17 +79,25 @@ class Workstation(Furnace):
             return
         restore_inventory(self.furnace_slots, packet.get("slots", []))
         signature = (self.furnace_slots[0].material.name_id, repr(self.furnace_slots[0].nbt))
-        if signature != getattr(self, "_name_item_signature", None):
+        name_item_changed = signature != getattr(self, "_name_item_signature", None)
+        if name_item_changed:
             self._editing_name = False
             self._name_item_signature = signature
         self.offers = packet.get("offers", [])
         self.cost = int(packet.get("cost", 0))
         self.bookshelves = int(packet.get("bookshelves", 0))
         self.glyph_seed = int(packet.get("glyph_seed", 0))
-        if not self._editing_name:
-            self.item_name = str(packet.get("name", ""))
-            if not self.item_name and not self.furnace_slots[0].is_empty():
-                self.item_name = self._translate(self.furnace_slots[0].material.name)
+        if self.kind == "anvil":
+            item = self.furnace_slots[0]
+            self._name_editor.enabled = not item.is_empty()
+            if not self._name_editor.enabled:
+                self._name_editor.blur()
+            if not self._editing_name:
+                name = str(packet.get("name", ""))
+                if not name and self._name_editor.enabled:
+                    name = self._translate(item.material.name)
+                if name_item_changed or name != self._name_editor.text:
+                    self._name_editor.set_text(name, notify=False, limit_length=False)
 
     def _text(self, text, x, y, color=(64, 64, 64), size=8):
         ox, oy, scale = self._origin()
@@ -141,29 +151,30 @@ class Workstation(Furnace):
                     return (3 - row) * 9 + col
         return None
 
-    def _send_name(self):
+    def _send_name(self, name):
         item = self.furnace_slots[0]
-        name = self.item_name
+        self._editing_name = True
         if not item.nbt.get("display", {}).get("Name") and name == self._translate(item.material.name):
             name = ""
-        self._send_action("rename", name=name)
+        if len(name) <= self._name_editor.max_length:
+            self._send_action("rename", name=name)
+
+    def _finish_name_edit(self, _name):
+        self._name_editor.blur()
+
+    def _layout_name_editor(self):
+        self._name_editor.set_layout(
+            self._rect(59, 20, 110, 16), self._rect(62, 22, 103, 12),
+            max(8, round(8 * self.render.gui_scale)),
+        )
 
     def _draw_anvil(self):
         self._text(self._translate("container.repair"), 60, 6)
         occupied = not self.furnace_slots[0].is_empty()
         self._sprite("gui.sprites.container.anvil.text_field" + ("" if occupied else "_disabled"), 59, 20, 110, 16)
-        rect = self._rect(62, 24, 103, 12)
-        shown = self.item_name if occupied else ""
-        if self._name_focus and occupied and pygame.time.get_ticks() % 1000 < 500:
-            shown += "_"
-        old_clip = self.render.screen.get_clip()
-        self.render.screen.set_clip(rect)
-        if self._name_focus and getattr(self, "_select_all_name", False):
-            selection = pygame.Surface((min(rect.width, round(self._measure(shown) * self.render.gui_scale)), rect.height))
-            selection.fill((0, 0, 170))
-            self.render.blit(selection, rect.topleft)
-        self._text(shown, 62, 24, (255, 255, 255))
-        self.render.screen.set_clip(old_clip)
+        if occupied:
+            self._layout_name_editor()
+            self._name_editor.draw_line(self.render, (255, 255, 255))
         result = not self.furnace_slots[2].is_empty()
         if (occupied or not self.furnace_slots[1].is_empty()) and not result:
             self._sprite("gui.sprites.container.anvil.error", 99, 45, 28, 21)
@@ -324,47 +335,27 @@ class Workstation(Furnace):
         self._draw_option_tooltip()
 
     def handle_events(self, events):
+        if self.kind == "anvil":
+            self._layout_name_editor()
         for event in list(events):
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if self.kind == "enchanting_table":
-                    for index in range(3):
-                        if self._rect(60, 14 + index * 19, 108, 19).collidepoint(event.pos):
-                            self._send_action("enchant", option=index)
-                            events.remove(event)
-                            break
-                else:
-                    self._name_focus = not self.furnace_slots[0].is_empty() and self._rect(59, 20, 110, 16).collidepoint(event.pos)
-                    if self._name_focus:
-                        self._editing_name = True
-                        pygame.key.start_text_input()
+            if self.kind == "anvil":
+                if (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+                        and not self._name_editor.composing):
+                    break
+                if self._name_editor.handle_event(event):
+                    events.remove(event)
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index in range(3):
+                    if self._rect(60, 14 + index * 19, 108, 19).collidepoint(event.pos):
+                        self._send_action("enchant", option=index)
                         events.remove(event)
-            elif self.kind == "anvil" and self._name_focus:
-                if event.type == pygame.TEXTINPUT:
-                    if getattr(self, "_select_all_name", False):
-                        self.item_name = ""
-                        self._select_all_name = False
-                    self.item_name = (self.item_name + event.text)[:30]
-                    self._send_name()
-                    self._editing_name = True
-                    events.remove(event)
-                elif event.type == pygame.KEYDOWN and event.key != pygame.K_ESCAPE:
-                    if event.key == pygame.K_BACKSPACE:
-                        mods = getattr(event, "mod", 0)
-                        self.item_name = "" if mods & pygame.KMOD_CTRL or getattr(self, "_select_all_name", False) else self.item_name[:-1]
-                        self._select_all_name = False
-                        self._send_name()
-                    elif event.key == pygame.K_a and getattr(event, "mod", 0) & pygame.KMOD_CTRL:
-                        self._select_all_name = True
-                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                        self._name_focus = False
-                        pygame.key.stop_text_input()
-                    events.remove(event)
+                        break
         super().handle_events(events)
 
     def on_close(self):
         self._reset_drag()
         self._pressed_keys.clear()
-        pygame.key.stop_text_input()
+        self._name_editor.blur()
         if not self._server_closed:
             self._send_action("close")
         self.render.client.game_manager.release_game_input()

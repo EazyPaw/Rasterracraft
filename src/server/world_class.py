@@ -298,6 +298,10 @@ class World:
         self.thundering = False
         self.thunder_tick = random.randrange(12000, 180000)
         self.spawn_point = 0
+        self.spawn_height = None
+        self.spawn_angle = None
+        self.difficulty = getattr(server, "difficulty", "normal")
+        self.forced_chunks: set[int] = set()
         for i in range(self.spawn_point - self.server.view_distance, self.spawn_point + self.server.view_distance):
             self.generate_chunk(i)
         self.apply_void_damage()
@@ -1542,6 +1546,9 @@ class World:
     def find_player_spawn(self) -> tuple[float, float]:
         """Find a dry standing position in the actual foreground terrain."""
         origin = int(self.spawn_point)
+        height = getattr(self, "spawn_height", None)
+        if type(height) is int and 0 <= height < self.attribute.MAX_BUILD_HEIGHT:
+            return origin + 0.5, height
         if self.structure_build_mode:
             return float(origin), self.generator.get_spawn_height(origin)
 
